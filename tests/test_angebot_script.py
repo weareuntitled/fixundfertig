@@ -45,3 +45,26 @@ def test_ohne_positionen_kein_angebot():
 
 def test_euro_format():
     assert angebot.euro(2135) == "2.135,00 €"
+
+
+def test_anmelden_liefert_einen_nutzbaren_client(monkeypatch):
+    """Der Login-Client darf nur einmal als Kontext betreten werden.
+
+    Sonst bricht der Aufruf mit "Cannot open a client instance more than once" ab.
+    """
+    import httpx
+
+    class FakeClient(httpx.Client):
+        def __init__(self, **kwargs):
+            super().__init__(transport=httpx.MockTransport(self._handle), **kwargs)
+
+        def _handle(self, request):
+            assert request.url.path == "/api/auth/login"
+            return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(angebot.httpx, "Client", FakeClient)
+    monkeypatch.setattr(angebot, "passwort", lambda email: "geheim")
+
+    with angebot.anmelden("https://app.example", "dj@example.de") as client:
+        assert isinstance(client, httpx.Client)
+        assert client.base_url == "https://app.example"

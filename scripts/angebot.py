@@ -24,10 +24,12 @@ Es wird nur ein Entwurf angelegt; verschickt wird nichts.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from datetime import date, timedelta
 
 import httpx
@@ -81,13 +83,20 @@ def passwort(email: str) -> str:
         sys.exit('Kein Passwort im Schlüsselbund (Dienst "fixundfertig"). Siehe Kopf dieser Datei.')
 
 
-def anmelden(url: str, email: str) -> httpx.Client:
-    client = httpx.Client(base_url=url, timeout=30)
-    antwort = client.post("/api/auth/login", json={"email": email, "password": passwort(email)})
-    if antwort.status_code != 200:
-        sys.exit(f"Anmeldung fehlgeschlagen ({antwort.status_code}).")
-    client.headers["X-CSRF-Token"] = client.cookies.get("ff_csrf", "")
-    return client
+@contextlib.contextmanager
+def anmelden(url: str, email: str) -> Iterator[httpx.Client]:
+    """Meldet an und liefert den Client als Kontextmanager.
+
+    Der Client darf nur einmal als Kontext betreten werden: nach dem Login ist
+    er bereits geöffnet, ein zweites `with` schlägt fehl ("Cannot open a client
+    instance more than once").
+    """
+    with httpx.Client(base_url=url, timeout=30) as client:
+        antwort = client.post("/api/auth/login", json={"email": email, "password": passwort(email)})
+        if antwort.status_code != 200:
+            sys.exit(f"Anmeldung fehlgeschlagen ({antwort.status_code}).")
+        client.headers["X-CSRF-Token"] = client.cookies.get("ff_csrf", "")
+        yield client
 
 
 def firma_waehlen(client: httpx.Client, name: str | None) -> dict:
