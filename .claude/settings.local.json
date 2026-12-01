@@ -23,7 +23,9 @@
       "Bash(powershell.exe -Command \"Get-CimInstance Win32_Process -Filter ''ProcessId=120008'' | Select-Object CommandLine,WorkingSetSize | Format-List\")",
       "Bash(ls /c/Users/hi/fixundfertig/.env*)",
       "Bash(powershell.exe -Command \"Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Start-Sleep 1; Get-NetTCPConnection -LocalPort 8000 -ErrorAction SilentlyContinue | Measure-Object | Select-Object Count\")",
-      "Bash(find /c/Users/hi/fixundfertig/app -name \"*.pyc\" -not -path \"*/venv/*\" -delete)"
+      "Bash(find /c/Users/hi/fixundfertig/app -name \"*.pyc\" -not -path \"*/venv/*\" -delete)",
+      "Bash(ssh fixundfertig-prod:*)",
+      "Bash(bash scripts/check-deployment.sh:*)"
     ]
   }
 }
