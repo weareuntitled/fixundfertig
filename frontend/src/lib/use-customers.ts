@@ -67,6 +67,9 @@ export function useUpdateCustomer() {
     onSuccess: (_data, vars) => {
       qc.invalidateQueries({ queryKey: ["customers"] });
       qc.invalidateQueries({ queryKey: ["customers", vars.id] });
+      // Eine geänderte Adresse landet auch in den Dokumenten des Kunden und ihren PDFs.
+      qc.invalidateQueries({ queryKey: ["invoices"] });
+      qc.invalidateQueries({ queryKey: ["invoice-preview-pdf"] });
     },
   });
 }

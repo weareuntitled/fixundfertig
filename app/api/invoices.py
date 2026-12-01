@@ -348,6 +348,11 @@ def _ensure_down_payment_can_be_issued(session: Session, invoice: Invoice, new_s
                             detail=f"Die Schlussrechnung {final.nr} rechnet den Rest bereits ab.")
 
 
+_ADDRESS_CORRECTION_FIELDS = frozenset(
+    {"recipient_name", "recipient_street", "recipient_postal_code", "recipient_city", "reason"}
+)
+
+
 def _ensure_quote_editable(invoice: Invoice) -> None:
     """Angenommene und abgelehnte Angebote sind nur noch lesbar."""
     if is_accepted_quote(invoice):
@@ -627,13 +632,13 @@ def update_invoice(
 ):
     """Update invoice header fields. Creates revision record, re-renders PDF."""
     from datetime import datetime
-    from types import SimpleNamespace
-    from data import InvoiceRevision, Company, Customer
 
     invoice = session.get(Invoice, invoice_id)
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
-    _ensure_quote_editable(invoice)
+    # Die Empfängeradresse bleibt auch bei einem angenommenen Angebot korrigierbar.
+    if payload.model_fields_set - _ADDRESS_CORRECTION_FIELDS:
+        _ensure_quote_editable(invoice)
     _final_invoice_down_payments(session, invoice)
 
     if invoice.document_type == DocumentType.QUOTE:
@@ -704,40 +709,7 @@ def update_invoice(
         invoice.revision_nr = int(invoice.revision_nr or 0) + 1
         invoice.updated_at = datetime.now().isoformat()
         try:
-            comp = session.get(Company, int(invoice.company_id)) if invoice.company_id else None
-            cust = session.get(Customer, int(invoice.customer_id)) if invoice.customer_id else None
-            items = list(getattr(invoice, "items", None) or [])
-            clean_items = [{"description": it.description or "",
-                            "quantity": float(it.quantity or 0),
-                            "unit_price": float(it.unit_price or 0),
-                            "tax_rate": 0} for it in items]
-            preview = SimpleNamespace(
-                company=comp, customer=cust, title=invoice.title,
-                invoice_number=invoice.nr, date=invoice.date,
-                delivery_date=invoice.delivery_date, payment_terms="",
-                address_name=invoice.recipient_name,
-                address_street=invoice.recipient_street,
-                address_zip=invoice.recipient_postal_code,
-                address_city=invoice.recipient_city,
-                address_country=getattr(cust, "country", "") or "",
-                ust_enabled=(bool(invoice.vat_rate) if invoice.document_type == DocumentType.QUOTE
-                             else not bool(getattr(comp, "is_small_business", False)) if comp else True),
-                document_type=invoice.document_type, valid_until=invoice.valid_until,
-                payment_plan=invoice.payment_plan, vat_rate=invoice.vat_rate,
-                down_payment_index=getattr(invoice, "down_payment_index", None),
-                subject=invoice.subject or "",
-                quote_nr=(invoice.quote.nr if getattr(invoice, "quote", None) else ""),
-            )
-            preview.__dict__["intro_text"] = invoice.intro_text or ""
-            preview.__dict__["line_items"] = clean_items
-            preview.__dict__["totals"] = {"gross": float(invoice.total_brutto or 0)}
-            preview.__dict__["total_brutto"] = float(invoice.total_brutto or 0)
-            is_final = bool(getattr(invoice, "is_final_invoice", False))
-            preview.__dict__["is_final_invoice"] = is_final
-            preview.__dict__["final_deductions_json"] = invoice.final_deductions_json
-            invoice.pdf_bytes = render_invoice_to_pdf_bytes(
-                preview, down_payments=_final_invoice_down_payments(session, invoice)
-            )
+            invoice.pdf_bytes = _render_document_pdf(session, invoice)
         except Exception as e:
             logger.exception("PDF re-render failed on invoice update")
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"PDF-Neuerstellung fehlgeschlagen: {e}") from e

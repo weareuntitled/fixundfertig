@@ -169,6 +169,7 @@ function InvoiceDetailPage() {
       setEditingHeader(false);
       qc.invalidateQueries({ queryKey: ["invoices"] });
       qc.invalidateQueries({ queryKey: ["invoices", invoiceId] });
+      qc.invalidateQueries({ queryKey: ["invoice-preview-pdf", invoiceId] });
     },
     onError: (err: Error) => notify("error", err.message),
   });
