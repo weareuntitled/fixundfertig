@@ -8,7 +8,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen.canvas import Canvas
 
 from .invoice_pdf_layout import (
-    FONTS, LAYOUT, InvItem, format_date, format_money, format_service_period, get_attr, is_quote, payment_due_date, safe_float, safe_str,
+    FONTS, LAYOUT, InvItem, format_date, format_money, format_service_period, get_attr, is_quote, payment_due_date, payment_term_days, safe_float, safe_str,
 )
 from .invoice_pdf_draw import (
     draw_header, draw_recipient, draw_title_block, draw_identity_line,
@@ -123,7 +123,7 @@ def render_invoice_to_pdf_bytes(invoice, company=None, customer=None, down_payme
 
     quote = is_quote(invoice)
     # A quote asks for no payment: no "Zahlbar bis", no payment box.
-    due_str = "" if quote else payment_due_date(inv_date)
+    due_str = "" if quote else payment_due_date(inv_date, payment_term_days(invoice))
     valid_until = format_date(get_attr(invoice, "valid_until", default="")) if quote else ""
     inv_date = format_date(inv_date)
     # Installment amounts come from the gross total shown above them; invoices have no plan.

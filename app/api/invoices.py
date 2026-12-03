@@ -35,6 +35,7 @@ from actions import delete_invoice
 from dependencies import db_session, get_current_company, require_session_auth
 from invoice_numbering import build_invoice_filename
 from logic import document_vat_rate, finalize_invoice_logic, recompute_total_brutto
+from logic.invoice import company_payment_term_days
 from logic.invoice import invoice_net_total
 from logic.document_status import (
     accepted_quote_status_reason,
@@ -80,7 +81,7 @@ from services.documents import build_download_filename, read_document_bytes
 from services.email import send_email
 from services.payment_plan import dump_payment_plan, installments_with_amounts, parse_payment_plan
 from services.invoice_email import build_invoice_email
-from services.invoice_pdf_layout import format_amount
+from services.invoice_pdf_layout import format_amount, payment_term_days
 from services.invoice_pdf_stamp import pdf_amount, pdf_matches_invoice
 from services.payment import check_payment, create_payment_link
 
@@ -126,6 +127,9 @@ def duplicate_invoice(
             "valid_until": getattr(invoice, "valid_until", "") or "",
             "payment_plan": parse_payment_plan(getattr(invoice, "payment_plan", None)),
         }
+    else:
+        # Die Kopie behält das Zahlungsziel; Altbestand ohne Wert bekommt den Firmenstandard.
+        quote_options = {"payment_term_days": getattr(invoice, "payment_term_days", None)}
 
     try:
         inv_id = finalize_invoice_logic(
@@ -434,6 +438,9 @@ def _to_read_model(invoice: Invoice) -> InvoiceRead:
         date=invoice.date or "",
         delivery_date=invoice.delivery_date or "",
         valid_until=getattr(invoice, "valid_until", "") or "",
+        payment_term_days=(
+            None if getattr(invoice, "document_type", None) == DocumentType.QUOTE else payment_term_days(invoice)
+        ),
         recipient_name=invoice.recipient_name or "",
         recipient_street=invoice.recipient_street or "",
         recipient_postal_code=invoice.recipient_postal_code or "",
@@ -657,6 +664,16 @@ def update_invoice(
     if (payload.customer_id is not None or payload.vat_rate is not None) and invoice.document_type != DocumentType.QUOTE:
         raise HTTPException(status_code=422, detail="Kunde und Umsatzsteuer können nur bei Angeboten geändert werden.")
 
+    if payload.payment_term_days is not None:
+        if invoice.document_type == DocumentType.QUOTE:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Angebote haben kein Zahlungsziel")
+        # Gestellte Rechnungen behalten ihr Fälligkeitsdatum.
+        if payload.payment_term_days != invoice.payment_term_days and invoice.status != InvoiceStatus.DRAFT:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Das Zahlungsziel lässt sich nur im Entwurf ändern.",
+            )
+
     new_customer = None
     if payload.customer_id is not None and payload.customer_id != invoice.customer_id:
         new_customer = session.get(Customer, payload.customer_id)
@@ -693,6 +710,9 @@ def update_invoice(
         if plan_json != (invoice.payment_plan or "[]"):
             invoice.payment_plan = plan_json
             changed = True
+    if payload.payment_term_days is not None and payload.payment_term_days != invoice.payment_term_days:
+        invoice.payment_term_days = payload.payment_term_days
+        changed = True
     if payload.intro_text is not None and payload.intro_text != (invoice.intro_text or ""):
         invoice.intro_text = payload.intro_text
         changed = True
@@ -765,7 +785,10 @@ def preview_pdf(
     company: Company = Depends(get_current_company),
 ) -> Response:
     """Generate PDF bytes for a draft invoice (no DB write, no invoice number assigned)."""
-    pdf_bytes = render_invoice_to_pdf_bytes(payload.model_dump(), company=company)
+    draft = payload.model_dump()
+    if draft.get("payment_term_days") is None:
+        draft["payment_term_days"] = company_payment_term_days(company)
+    pdf_bytes = render_invoice_to_pdf_bytes(draft, company=company)
     return Response(content=pdf_bytes, media_type="application/pdf")
 
 
@@ -876,6 +899,7 @@ def create_invoice(
             document_type=document_type,
             valid_until=payload.valid_until,
             payment_plan=payload.payment_plan,
+            payment_term_days=payload.payment_term_days,
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e

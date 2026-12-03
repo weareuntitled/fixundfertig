@@ -12,7 +12,7 @@ import { FieldError } from "@/components/ui/field-error";
 import { Trash2 } from "lucide-react";
 import { CustomerSelector } from "./customer-selector";
 import { PaymentPlanEditor } from "@/components/quote/payment-plan-editor";
-import { dueDateLabel, PAYMENT_TERM_DAYS } from "@/lib/invoice-draft";
+import { dueDateLabel, isValidPaymentTerm, PAYMENT_TERM_DAYS } from "@/lib/invoice-draft";
 import { defaultIntroText } from "@/lib/document-intro";
 import { addDaysIso, QUOTE_VALIDITY_DAYS, type InvoiceDraft, type InvoiceItem } from "@/lib/schemas/invoice";
 
@@ -99,7 +99,9 @@ export function InvoiceFormV2({ value, onChange }: InvoiceFormV2Props) {
   const subtotalNet = value.items.reduce((sum, it) => sum + it.quantity * it.unit_price, 0);
   const taxAmount = value.ust_enabled ? subtotalNet * (value.vat_rate / 100) : 0;
   const gross = subtotalNet + taxAmount;
-  const due = dueDateLabel(value.date);
+  const termDays = value.payment_term_days ?? PAYMENT_TERM_DAYS;
+  const termValid = isValidPaymentTerm(value.payment_term_days);
+  const due = termValid ? dueDateLabel(value.date, termDays) : "";
   const isQuote = value.document_type === "QUOTE";
 
   /** For quotes an untouched "gültig bis" (date + 30 days) moves along with the quote date. */
@@ -175,15 +177,26 @@ export function InvoiceFormV2({ value, onChange }: InvoiceFormV2Props) {
                   />
                 )}
               </FormField>
-              <p className="col-span-2 text-[13px] text-[var(--color-text-secondary)]">
-                Zahlungsziel {PAYMENT_TERM_DAYS} Tage
-                {due ? (
-                  <>
-                    {" "}
-                    · zahlbar bis <span className="font-semibold text-[var(--color-text-primary)]">{due}</span>
-                  </>
-                ) : null}
-              </p>
+              <FormField
+                label="Zahlungsziel (Tage)"
+                hint={termValid ? `Ab Rechnungsdatum${due ? ` · zahlbar bis ${due}` : ""}` : "Zwischen 0 und 365 Tagen."}
+              >
+                {({ id, hintId }) => (
+                  <input
+                    id={id}
+                    aria-describedby={hintId}
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={365}
+                    step={1}
+                    aria-invalid={!termValid}
+                    value={value.payment_term_days ?? ""}
+                    onChange={(e) => setField("payment_term_days", e.target.value === "" ? null : Number(e.target.value))}
+                    className={INPUT}
+                  />
+                )}
+              </FormField>
             </>
           )}
         </div>

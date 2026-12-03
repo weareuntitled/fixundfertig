@@ -89,6 +89,8 @@ class InvoiceDraft(BaseModel):
     notes: str = Field(default="", max_length=2000)
     status: InvoiceStatus = "OPEN"
     payment_plan: list[PaymentInstallment] = Field(default_factory=list)
+    # Zahlungsziel in Tagen ab Rechnungsdatum; ohne Wert gilt der Firmenstandard.
+    payment_term_days: int | None = Field(default=None, ge=0, le=365)
 
     _check_plan = field_validator("payment_plan")(_plan_not_over_100)
 
@@ -212,6 +214,8 @@ class InvoiceRead(BaseModel):
     date: str = ""
     delivery_date: str = ""
     valid_until: str = ""
+    # Rechnungen: Zahlungsziel in Tagen, wie es gedruckt wird; Angebote: None.
+    payment_term_days: int | None = None
     recipient_name: str = ""
     recipient_street: str = ""
     recipient_postal_code: str = ""
@@ -282,6 +286,8 @@ class InvoiceUpdate(BaseModel):
     recipient_city: str | None = Field(default=None, max_length=100)
     intro_text: str | None = Field(default=None, max_length=2000)
     payment_plan: list[PaymentInstallment] | None = None
+    # Nur Rechnungsentwürfe: Zahlungsziel in Tagen ab Rechnungsdatum.
+    payment_term_days: int | None = Field(default=None, ge=0, le=365)
     reason: str = Field(default="", max_length=500)
 
     _check_plan = field_validator("payment_plan")(_plan_not_over_100)

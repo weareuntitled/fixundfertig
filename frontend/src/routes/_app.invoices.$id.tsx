@@ -44,6 +44,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { LineItemDialog } from "@/components/forms/line-item-dialog";
 import { PdfPreviewModal } from "@/components/ui/pdf-preview-modal";
 import { germanDate } from "@/components/quote/quote-list";
+import { dueDateLabel, isValidPaymentTerm, PAYMENT_TERM_DAYS } from "@/lib/invoice-draft";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "@/components/quote/quote-ui";
 
 export const Route = createFileRoute("/_app/invoices/$id")({
@@ -162,7 +163,7 @@ function InvoiceDetailPage() {
   });
 
   const updateInvoice = useMutation({
-    mutationFn: (data: Record<string, string>) =>
+    mutationFn: (data: Record<string, string | number>) =>
       api.put(`/api/invoices/${invoiceId}`, data),
     onSuccess: () => {
       notify("success", "Rechnung aktualisiert");
@@ -184,15 +185,21 @@ function InvoiceDetailPage() {
       recipient_street: invoice?.recipient_street || "",
       recipient_postal_code: invoice?.recipient_postal_code || "",
       recipient_city: invoice?.recipient_city || "",
+      // Das Zahlungsziel lässt sich nur im Entwurf ändern; gestellte Rechnungen behalten ihr Datum.
+      ...(invoice?.status === "DRAFT" ? { payment_term_days: String(invoice.payment_term_days ?? PAYMENT_TERM_DAYS) } : {}),
     });
     setEditingHeader(true);
   };
 
   const handleSaveHeader = () => {
-    const changes: Record<string, string> = {};
+    const changes: Record<string, string | number> = {};
     for (const [k, v] of Object.entries(headerDraft)) {
       const current = (invoice as Record<string, unknown>)?.[k] ?? "";
-      if (String(v) !== String(current)) changes[k] = String(v);
+      if (String(v) !== String(current)) changes[k] = k === "payment_term_days" ? Number(v) : String(v);
+    }
+    if ("payment_term_days" in changes && !isValidPaymentTerm(changes.payment_term_days as number)) {
+      notify("error", "Zahlungsziel: eine ganze Zahl von 0 bis 365 Tagen.");
+      return;
     }
     if (Object.keys(changes).length === 0) {
       setEditingHeader(false);
@@ -259,6 +266,9 @@ function InvoiceDetailPage() {
         subtitle={
           <>
             Erstellt am {germanDate(invoice.date) || "Kein Datum"}
+            {invoice.payment_term_days != null && dueDateLabel(invoice.date, invoice.payment_term_days) && (
+              <> · Zahlbar bis {dueDateLabel(invoice.date, invoice.payment_term_days)} ({invoice.payment_term_days} Tage)</>
+            )}
             {invoice.quote_id != null && (
               <>
                 {" · "}
@@ -365,6 +375,17 @@ actions={
               <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--color-text-muted)]">Lieferdatum</span>
               <input value={headerDraft.delivery_date || ""} onChange={(e) => setHeaderDraft({...headerDraft, delivery_date: e.target.value})} className="border border-[var(--color-border)] rounded-[var(--radius-lg)] px-3 py-2 text-[14px] text-[var(--color-text-primary)]" />
             </label>
+            {headerDraft.payment_term_days !== undefined && (
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--color-text-muted)]">Zahlungsziel (Tage)</span>
+                <input type="number" inputMode="numeric" min={0} max={365} step={1} value={headerDraft.payment_term_days} onChange={(e) => setHeaderDraft({...headerDraft, payment_term_days: e.target.value})} className="border border-[var(--color-border)] rounded-[var(--radius-lg)] px-3 py-2 text-[14px] text-[var(--color-text-primary)]" />
+                <span className="text-[12px] text-[var(--color-text-secondary)]">
+                  {dueDateLabel(headerDraft.date || "", Number(headerDraft.payment_term_days)) && isValidPaymentTerm(Number(headerDraft.payment_term_days))
+                    ? `Zahlbar bis ${dueDateLabel(headerDraft.date || "", Number(headerDraft.payment_term_days))}`
+                    : "Ab Rechnungsdatum, 0 bis 365 Tage."}
+                </span>
+              </label>
+            )}
             <label className="flex flex-col gap-1">
               <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--color-text-muted)]">Empfänger</span>
               <input value={headerDraft.recipient_name || ""} onChange={(e) => setHeaderDraft({...headerDraft, recipient_name: e.target.value})} className="border border-[var(--color-border)] rounded-[var(--radius-lg)] px-3 py-2 text-[14px] text-[var(--color-text-primary)]" />
