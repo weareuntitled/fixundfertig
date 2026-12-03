@@ -11,6 +11,10 @@ describe("dueDateLabel", () => {
   it("is empty without a date", () => {
     expect(dueDateLabel("")).toBe("");
   });
+  it("uses the invoice's own payment term", () => {
+    expect(dueDateLabel("2026-10-23", 14)).toBe("06.11.2026");
+    expect(dueDateLabel("2026-10-23", 0)).toBe("23.10.2026");
+  });
 });
 
 describe("invoiceDraftProblems", () => {
@@ -18,6 +22,12 @@ describe("invoiceDraftProblems", () => {
 
   it("is empty for a complete draft", () => {
     expect(invoiceDraftProblems(draft)).toEqual([]);
+  });
+  it("asks for a payment term between 0 and 365 days", () => {
+    expect(invoiceDraftProblems({ ...draft, payment_term_days: 14 })).toEqual([]);
+    for (const days of [-1, 366, 2.5]) {
+      expect(invoiceDraftProblems({ ...draft, payment_term_days: days })).toEqual(["Zahlungsziel zwischen 0 und 365 Tagen eintragen"]);
+    }
   });
   it("asks for the customer and a position first", () => {
     expect(invoiceDraftProblems(emptyInvoiceDraft(0))).toEqual(["Kunde auswählen", "mindestens eine Position anlegen"]);

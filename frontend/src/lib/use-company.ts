@@ -35,6 +35,8 @@ const companySchema = z.object({
   next_invoice_nr: z.number().default(10000),
   invoice_number_template: z.string().default("{seq}"),
   invoice_filename_template: z.string().default("rechnung_{nr}"),
+  /** Standard-Zahlungsziel neuer Rechnungen in Tagen. */
+  payment_term_days: z.number().int().default(5),
   logo_url: z.string().default(""),
   stripe_secret_key: z.string().default(""),
   stripe_publishable_key: z.string().default(""),

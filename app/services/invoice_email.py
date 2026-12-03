@@ -10,7 +10,7 @@ from html import escape
 
 from .invoice_pdf_draw import deduction_label, uses_artist_wordmark
 from .invoice_pdf_layout import (
-    LAYOUT, format_amount, format_date, get_attr, is_quote, payment_due_date, safe_float, safe_str,
+    LAYOUT, format_amount, format_date, get_attr, is_quote, payment_due_date, payment_term_days, safe_float, safe_str,
 )
 
 INK = "#14161a"
@@ -58,7 +58,7 @@ def build_invoice_email(*, company, customer, invoice, message: str = "",
     number = safe_str(get_attr(invoice, "nr"))
     inv_date_raw = safe_str(get_attr(invoice, "date"))
     inv_date = format_date(inv_date_raw)
-    due = "" if quote else payment_due_date(inv_date_raw)
+    due = "" if quote else payment_due_date(inv_date_raw, payment_term_days(invoice))
     valid_until = format_date(safe_str(get_attr(invoice, "valid_until"))) if quote else ""
     subject_line = safe_str(get_attr(invoice, "subject"))
     gross = float(get_attr(invoice, "total_brutto", default=0) or 0)

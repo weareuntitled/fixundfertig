@@ -14,7 +14,7 @@ import { PdfPreviewModal } from "@/components/ui/pdf-preview-modal";
 import { useInvoicePreview } from "@/lib/use-invoice-preview";
 import { useCompany, type Company } from "@/lib/use-company";
 import { useNotification } from "@/lib/use-notifications";
-import { invoiceDraftProblems } from "@/lib/invoice-draft";
+import { invoiceDraftProblems, PAYMENT_TERM_DAYS } from "@/lib/invoice-draft";
 import { emptyInvoiceDraft, type InvoiceDraft } from "@/lib/schemas/invoice";
 import { api } from "@/lib/api";
 
@@ -27,10 +27,15 @@ interface CreatedInvoice {
   nr?: string;
 }
 
-/** A new invoice starts without a customer and follows the company's VAT status. */
+/** A new invoice starts without a customer and follows the company's VAT status and payment term. */
 function initialDraft(company: Company | undefined): InvoiceDraft {
   const smallBusiness = Boolean(company?.is_small_business);
-  return { ...emptyInvoiceDraft(0), ust_enabled: !smallBusiness, vat_rate: smallBusiness ? 0 : 19 };
+  return {
+    ...emptyInvoiceDraft(0),
+    ust_enabled: !smallBusiness,
+    vat_rate: smallBusiness ? 0 : 19,
+    payment_term_days: company?.payment_term_days ?? PAYMENT_TERM_DAYS,
+  };
 }
 
 const SECONDARY_BUTTON =

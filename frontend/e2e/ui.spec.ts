@@ -790,3 +790,112 @@ test("settings: leaving with unsaved changes asks first", async ({ page }) => {
   await page.getByRole("alertdialog", { name: "Seite verlassen?" }).getByRole("button", { name: "Seite verlassen" }).click();
   await expect(page).toHaveURL(/\/invoices/);
 });
+
+test("Zahlungsziel: the company default is set in the settings and checked", async ({ page }) => {
+  let saved: Record<string, unknown> | undefined;
+  await page.route("**/api/auth/me", (route) => route.fulfill({ json: { id: 1, email: "test@example.com", is_active: true } }));
+  await page.route("**/api/company", async (route) => {
+    if (route.request().method() === "PUT") {
+      saved = route.request().postDataJSON();
+      return route.fulfill({ json: { ...SETTINGS_COMPANY, ...saved } });
+    }
+    return route.fulfill({ json: SETTINGS_COMPANY });
+  });
+  await page.goto("/settings");
+
+  const term = page.getByLabel("Zahlungsziel neuer Rechnungen (Tage)");
+  await expect(term).toHaveValue("5");
+  await term.fill("400");
+  await expect(page.getByRole("region", { name: "Änderungen speichern" })).toContainText("Bitte prüfen: Zahlungsziel");
+  await expect(page.getByTestId("settings-save")).toBeDisabled();
+  await term.fill("14");
+  await page.getByTestId("settings-save").click();
+  await expect(page.getByText("Gespeichert.", { exact: true })).toBeVisible();
+  expect(saved?.payment_term_days).toBe(14);
+});
+
+test("Zahlungsziel: a new invoice starts with the company default and can change it", async ({ page }) => {
+  let posted: Record<string, unknown> | undefined;
+  await page.route("**/api/auth/me", (route) => route.fulfill({ json: { id: 1, email: "test@example.com", is_active: true } }));
+  await page.route("**/api/company", (route) => route.fulfill({ json: { ...SETTINGS_COMPANY, payment_term_days: 14 } }));
+  await page.route("**/api/customers", (route) => route.fulfill({ json: [{ id: 7, name: "Sisyphos Event GmbH", email: "" }] }));
+  await page.route("**/api/invoices", async (route) => {
+    if (route.request().method() === "POST") {
+      posted = route.request().postDataJSON();
+      return route.fulfill({ status: 201, json: { id: 42, nr: "10058" } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.route("**/api/invoices/preview-pdf", (route) =>
+    route.fulfill({ status: 200, contentType: "application/pdf", body: "%PDF-1.4\n%%EOF" }),
+  );
+
+  await page.goto("/invoices/new");
+  await page.getByLabel("Rechnungsdatum").fill("2026-10-23");
+  const term = page.getByLabel("Zahlungsziel (Tage)");
+  await expect(term).toHaveValue("14");
+  await expect(page.getByText(/zahlbar bis 06\.11\.2026/)).toBeVisible();
+  await term.fill("30");
+  await expect(page.getByText(/zahlbar bis 22\.11\.2026/)).toBeVisible();
+
+  await page.getByRole("combobox", { name: /Kunde/ }).selectOption({ label: "Sisyphos Event GmbH" });
+  await page.getByRole("button", { name: "Neue Position" }).click();
+  await page.getByLabel("Beschreibung Position 1").fill("DJ Performance");
+  await page.getByLabel("Einzelpreis Position 1").fill("400");
+  await page.getByRole("button", { name: "Rechnung erstellen" }).click();
+  await page.getByRole("alertdialog", { name: "Rechnung erstellen?" }).getByRole("button", { name: "Erstellen" }).click();
+
+  await expect(page).toHaveURL(/\/invoices\/42$/);
+  expect(posted).toMatchObject({ date: "2026-10-23", payment_term_days: 30 });
+});
+
+test("Zahlungsziel: a draft down payment invoice changes its term in Bearbeiten", async ({ page }) => {
+  let put: Record<string, unknown> | undefined;
+  const invoice = () => ({
+    id: 43, customer_id: 7, document_type: "INVOICE", nr: "10058", title: "Abschlagsrechnung",
+    date: "2026-12-03", recipient_name: "Kunde", total_brutto: 2380, status: "DRAFT",
+    quote_id: 42, quote_nr: "A-10001", down_payment_index: 0,
+    payment_term_days: (put?.payment_term_days as number | undefined) ?? 5,
+    items: [{ id: 2, description: "Abschlag 50 % gemäß Angebot A-10001", quantity: 1, unit_price: 2000 }],
+  });
+  await page.route("**/api/auth/me", (route) => route.fulfill({ json: { id: 1, email: "test@example.com", is_active: true } }));
+  await page.route("**/api/invoices/43", async (route) => {
+    if (route.request().method() === "PUT") {
+      put = route.request().postDataJSON();
+    }
+    return route.fulfill({ json: invoice() });
+  });
+  await page.route("**/api/invoices/43/preview-pdf", (route) =>
+    route.fulfill({ status: 200, contentType: "application/pdf", body: "%PDF-1.4\n%%EOF" }),
+  );
+
+  await page.goto("/invoices/43");
+  await expect(page.getByText(/Zahlbar bis 08\.12\.2026 \(5 Tage\)/)).toBeVisible();
+  await page.getByRole("button", { name: "Mehr" }).click();
+  await page.getByRole("menuitem", { name: "Bearbeiten" }).click();
+  const term = page.getByLabel("Zahlungsziel (Tage)");
+  await expect(term).toHaveValue("5");
+  await term.fill("14");
+  await expect(page.getByText("Zahlbar bis 17.12.2026", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Speichern" }).click();
+
+  await expect(page.getByText(/Zahlbar bis 17\.12\.2026 \(14 Tage\)/)).toBeVisible();
+  expect(put).toMatchObject({ payment_term_days: 14 });
+});
+
+test("Zahlungsziel: an issued invoice does not offer to change it", async ({ page }) => {
+  await page.route("**/api/auth/me", (route) => route.fulfill({ json: { id: 1, email: "test@example.com", is_active: true } }));
+  await page.route("**/api/invoices/44", (route) => route.fulfill({ json: {
+    id: 44, customer_id: 7, document_type: "INVOICE", nr: "10057", title: "Rechnung",
+    date: "2026-10-23", recipient_name: "Kunde", total_brutto: 300, status: "OPEN", payment_term_days: 5, items: [],
+  } }));
+  await page.route("**/api/invoices/44/preview-pdf", (route) =>
+    route.fulfill({ status: 200, contentType: "application/pdf", body: "%PDF-1.4\n%%EOF" }),
+  );
+  await page.goto("/invoices/44");
+  await expect(page.getByText(/Zahlbar bis 28\.10\.2026 \(5 Tage\)/)).toBeVisible();
+  await page.getByRole("button", { name: "Mehr" }).click();
+  await page.getByRole("menuitem", { name: "Bearbeiten" }).click();
+  await expect(page.getByLabel("Titel")).toBeVisible();
+  await expect(page.getByLabel("Zahlungsziel (Tage)")).toHaveCount(0);
+});

@@ -95,6 +95,8 @@ export const invoiceDraftSchema = z.object({
   notes: z.string().max(2000).default(""),
   status: invoiceStatusSchema.default("OPEN"),
   payment_plan: z.array(paymentInstallmentSchema).default([]),
+  /** Zahlungsziel in Tagen ab Rechnungsdatum; leer = Standard der Firma. */
+  payment_term_days: z.number().int().min(0).max(365).nullable().optional(),
 });
 
 export type InvoiceDraft = z.infer<typeof invoiceDraftSchema>;
@@ -221,6 +223,8 @@ export const invoiceReadSchema = z.object({
   date: z.string().default(""),
   delivery_date: z.string().default(""),
   valid_until: z.string().default(""),
+  /** Rechnungen: Zahlungsziel in Tagen, wie im PDF gedruckt; Angebote: null. */
+  payment_term_days: z.number().int().nullable().default(null),
   recipient_name: z.string().default(""),
   recipient_street: z.string().default(""),
   recipient_postal_code: z.string().default(""),

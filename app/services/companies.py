@@ -49,6 +49,7 @@ ALLOWED_COMPANY_FIELDS = {
     "invoice_filename_template",
     "next_quote_nr",
     "quote_prefix",
+    "payment_term_days",
     "stripe_secret_key",
     "stripe_publishable_key",
     "paypal_email",

@@ -70,6 +70,7 @@ const DEFAULTS: CompanyForm = {
   next_invoice_nr: 10000,
   invoice_number_template: "{seq}",
   invoice_filename_template: "rechnung_{nr}",
+  payment_term_days: PAYMENT_TERM_DAYS,
   logo_url: "",
   stripe_secret_key: "",
   stripe_publishable_key: "",
@@ -137,6 +138,9 @@ function SettingsPage() {
     if (!Number.isInteger(form.next_invoice_nr) || form.next_invoice_nr < 1) {
       found.next_invoice_nr = "Eine ganze Zahl ab 1.";
     }
+    if (!Number.isInteger(form.payment_term_days) || form.payment_term_days < 0 || form.payment_term_days > 365) {
+      found.payment_term_days = "Eine ganze Zahl von 0 bis 365.";
+    }
     return found;
   }, [form]);
   const errorLabels: Partial<Record<keyof CompanyForm, string>> = {
@@ -144,6 +148,7 @@ function SettingsPage() {
     iban: "IBAN",
     vat_id: "USt-ID",
     next_invoice_nr: "Nächste Rechnungsnummer",
+    payment_term_days: "Zahlungsziel",
   };
   const errorKeys = Object.keys(errors) as (keyof CompanyForm)[];
 
@@ -453,6 +458,14 @@ function SettingsPage() {
                 placeholder="RE-{date}-{seq}"
               />
               <Field
+                label="Zahlungsziel neuer Rechnungen (Tage)"
+                type="number"
+                value={Number.isNaN(form.payment_term_days) ? "" : form.payment_term_days}
+                onChange={(v) => set("payment_term_days", v.trim() === "" ? Number.NaN : Number(v))}
+                error={errors.payment_term_days}
+                hint="Ab Rechnungsdatum. Lässt sich je Rechnung ändern, solange sie ein Entwurf ist. Bestehende Rechnungen behalten ihr Datum."
+              />
+              <Field
                 className="md:col-span-2"
                 label="Dateiname-Regel (PDF)"
                 mono
@@ -471,7 +484,6 @@ function SettingsPage() {
               <p>
                 Dateiname: <span className="font-mono font-semibold text-[var(--color-text-primary)]">{filenameExample}</span>
               </p>
-              <p>Zahlungsfrist auf allen Rechnungen: {PAYMENT_TERM_DAYS} Tage ab Rechnungsdatum.</p>
             </div>
           </Section>
 
