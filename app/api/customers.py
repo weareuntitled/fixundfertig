@@ -33,10 +33,11 @@ from data import (
 )
 from logic.customer_address import apply_address_change, customer_address_snapshot
 from dependencies import db_session, get_current_company, require_session_auth
+from ownership import require_own_customer
 from schemas.customer import CustomerCreate, CustomerRead, CustomerUpdate
 
 
-router = APIRouter(prefix="/api/customers", tags=["customers"])
+router = APIRouter(prefix="/api/customers", tags=["customers"], dependencies=[Depends(require_own_customer)])
 
 
 @router.get("", response_model=list[CustomerRead])
