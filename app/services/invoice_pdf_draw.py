@@ -154,13 +154,13 @@ def draw_recipient(c: Canvas, mx: float, rule_y: float, content_w: float,
 def draw_title_block(c: Canvas, w: float, mx: float, y: float, content_w: float, invoice, comp,
                      nr: str, inv_date: str, service_date: str,
                      fonts: dict[str, str], quote: bool = False, valid_until: str = "") -> float:
-    """Document number, subject and intro on the left, the dates on the right.
+    """Document number on the left, the dates on the right, subject and intro below.
 
     A quote is titled ANGEBOT and dated Angebotsdatum / Gültig bis instead of
     Leistungsdatum / Rechnungsdatum.
     """
     right = w - mx
-    left_w = content_w - 160
+    top = y
     ink, muted = LAYOUT["col_ink"], LAYOUT["col_muted"]
 
     down_payment = not quote and get_attr(invoice, "down_payment_index", default=None) is not None
@@ -182,11 +182,33 @@ def draw_title_block(c: Canvas, w: float, mx: float, y: float, content_w: float,
         y -= 13.5
     y -= 10.5
 
+    # Dates sit on the right, level with the heading and number, so that subject and
+    # intro below can use the full width without running into them.
+    # The service date is a mandatory invoice detail: without one it is the invoice date.
+    # A down payment has no service date yet; the note above says so.
+    if quote:
+        dates = [("Angebotsdatum:", inv_date), ("Gültig bis:", valid_until)]
+    elif down_payment:
+        dates = [("Rechnungsdatum:", inv_date)]
+    else:
+        dates = [("Leistungsdatum:", service_date or ("wie Rechnungsdatum" if inv_date else "")),
+                 ("Rechnungsdatum:", inv_date)]
+    dates = [(label, value) for label, value in dates if value]
+    date_y = top
+    for label, value in dates:
+        c.setFont(fonts["regular"], 9)
+        c.setFillColorRGB(*muted)
+        c.drawRightString(right - stringWidth(value, fonts["regular"], 9) - 4, date_y, label)
+        c.setFillColorRGB(*ink)
+        c.drawRightString(right, date_y, value)
+        date_y -= 13.5
+    y = min(y, date_y - 10)
+
     subject = safe_str(get_attr(invoice, "subject", default=""))
     if subject:
         c.setFillColorRGB(*ink)
         c.setFont(fonts["bold"], 12.75)
-        for line in wrap_text(subject, fonts["bold"], 12.75, left_w):
+        for line in wrap_text(subject, fonts["bold"], 12.75, content_w):
             c.drawString(mx, y, line)
             y -= 16.5
         y -= 1
@@ -199,35 +221,15 @@ def draw_title_block(c: Canvas, w: float, mx: float, y: float, content_w: float,
         intro = QUOTE_INTRO if quote else (DOWN_PAYMENT_INTRO if down_payment else INVOICE_INTRO)
     c.setFillColorRGB(0.235, 0.251, 0.282)
     c.setFont(fonts["regular"], 9)
-    for line in wrap_paragraphs(intro, fonts["regular"], 9, left_w):
+    for line in wrap_paragraphs(intro, fonts["regular"], 9, content_w):
         c.drawString(mx, y, line)
         y -= 13.5
     if down_payment:
         # Too long for the date column: the note gets its own line under the intro.
         y -= 4
-        for line in wrap_text(down_payment_service_note(_quote_nr(invoice)), fonts["regular"], 9, left_w):
+        for line in wrap_text(down_payment_service_note(_quote_nr(invoice)), fonts["regular"], 9, content_w):
             c.drawString(mx, y, line)
             y -= 13.5
-
-    # Dates sit on the right, level with the last line of the intro.
-    # The service date is a mandatory invoice detail: without one it is the invoice date.
-    # A down payment has no service date yet; the note above says so.
-    if quote:
-        dates = [("Angebotsdatum:", inv_date), ("Gültig bis:", valid_until)]
-    elif down_payment:
-        dates = [("Rechnungsdatum:", inv_date)]
-    else:
-        dates = [("Leistungsdatum:", service_date or ("wie Rechnungsdatum" if inv_date else "")),
-                 ("Rechnungsdatum:", inv_date)]
-    dates = [(label, value) for label, value in dates if value]
-    date_y = y + 13.5 + (len(dates) - 1) * 13.5
-    for label, value in dates:
-        c.setFont(fonts["regular"], 9)
-        c.setFillColorRGB(*muted)
-        c.drawRightString(right - stringWidth(value, fonts["regular"], 9) - 4, date_y, label)
-        c.setFillColorRGB(*ink)
-        c.drawRightString(right, date_y, value)
-        date_y -= 13.5
     return y
 
 

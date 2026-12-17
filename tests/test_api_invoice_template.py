@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import sys
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
+from pypdf import PdfReader
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "app"))
 
@@ -153,6 +157,30 @@ def test_dates_are_plain_label_and_value_lines(artist_api):
     for label, value in (("Leistungsdatum:", "19.09.2026"), ("Rechnungsdatum:", "23.10.2026")):
         assert label in strings
         assert value in strings
+
+
+def _baselines(pdf: bytes) -> dict[str, float]:
+    baselines: dict[str, float] = {}
+
+    def collect(text, _cm, tm, _font_dict, _font_size) -> None:
+        if text.strip():
+            baselines.setdefault(text.strip(), tm[5])
+
+    PdfReader(BytesIO(pdf)).pages[0].extract_text(visitor_text=collect)
+    return baselines
+
+
+@pytest.mark.parametrize("subject", ["", "DJ-Set und Tontechnik für die Weihnachtsfeier im Club Beispiel in Hamburg"])
+def test_long_intro_and_subject_stay_below_the_dates(artist_api, subject):
+    client, _, payload, _ = artist_api
+    payload["service_from"] = "2026-12-12"
+    payload["service_to"] = "2026-12-13"
+    payload["subject"] = subject
+    payload["intro_text"] = "Vielen Dank für den Auftrag und die angenehme Zusammenarbeit. " * 5
+    baselines = _baselines(_preview(client, payload))
+    lowest_date = min(baselines["12.12.2026 bis 13.12.2026"], baselines["23.10.2026"])
+    first_text = next(y for line, y in baselines.items() if line.startswith(subject[:6] or "Vielen Dank"))
+    assert lowest_date - first_text >= 20
 
 
 def test_company_without_wordmark_keeps_its_name_in_the_header(artist_api):
