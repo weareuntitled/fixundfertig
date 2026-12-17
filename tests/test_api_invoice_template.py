@@ -46,15 +46,50 @@ def test_service_period_is_written_day_month_year(artist_api):
     assert "2026-09" not in text
 
 
-def test_issuer_and_tax_details_appear_once_in_the_footer(artist_api):
+def test_issuer_stands_in_header_and_footer_but_tax_details_only_in_the_footer(artist_api):
     client, company, payload, _ = artist_api
     company.vat_id = "DE123456789"
     text = pdf_text(_preview(client, payload))
-    assert text.count("Musterstraße 1") == 1
+    assert text.count("Musterstraße 1") == 2
+    assert text.count("RECHNUNGSAUSSTELLER") == 2
     assert text.count("123/456/78901") == 1
     assert text.count("DE123456789") == 1
     assert text.count("Künstlername") == 1
-    assert text.count("RECHNUNGSAUSSTELLER") == 1
+
+
+def test_header_names_the_issuer_with_address_above_the_recipient(artist_api):
+    client, _, payload, _ = artist_api
+    strings = pdf_strings(_preview(client, payload))
+    header = strings[:strings.index("RECHNUNG AN")]
+    start = header.index("RECHNUNGSAUSSTELLER")
+    assert header[start:] == ["RECHNUNGSAUSSTELLER", "Daniel Beispiel", "Musterstraße 1", "10115 Berlin"]
+
+
+def test_header_of_a_company_names_the_issuer_with_address(artist_api):
+    client, company, payload, _ = artist_api
+    company.name = "Muster GmbH"
+    company.business_type = "GmbH"
+    strings = pdf_strings(_preview(client, payload))
+    header = strings[:strings.index("RECHNUNG AN")]
+    start = header.index("RECHNUNGSAUSSTELLER")
+    assert header[start + 1:] == ["Muster GmbH", "Daniel Beispiel", "Musterstraße 1", "10115 Berlin"]
+
+
+def test_long_company_name_wraps_instead_of_running_into_the_issuer(artist_api):
+    client, company, payload, _ = artist_api
+    company.name = "Mustermann Consulting und Beratungsgesellschaft mbH"
+    company.business_type = "GmbH"
+    strings = pdf_strings(_preview(client, payload))
+    name_lines = strings[:strings.index("RECHNUNGSAUSSTELLER")]
+    assert len(name_lines) > 1
+    assert " ".join(name_lines) == company.name
+
+
+def test_header_has_no_issuer_label_without_issuer_data(artist_api):
+    client, company, payload, _ = artist_api
+    for field in ("name", "first_name", "last_name", "street", "postal_code", "city", "country"):
+        setattr(company, field, "")
+    assert "RECHNUNGSAUSSTELLER" not in pdf_text(_preview(client, payload))
 
 
 def test_every_page_of_a_long_invoice_has_footer_and_page_number(artist_api):

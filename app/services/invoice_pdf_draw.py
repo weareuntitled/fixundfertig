@@ -28,8 +28,11 @@ def uses_artist_wordmark(comp) -> bool:
 
 
 def draw_header(c: Canvas, w: float, mx: float, top_y: float, content_w: float, comp,
-                fonts: dict[str, str]) -> float:
-    """Draw wordmark, logo or company name and the rule below it; return the y under the rule."""
+                fonts: dict[str, str], quote: bool = False) -> float:
+    """Draw wordmark, logo or company name, the invoice issuer on the right and the rule below.
+
+    Returns the y of the rule. A quote names its Anbieter only in the footer.
+    """
     ink = LAYOUT["col_ink"]
     block_h = 0.0
     if comp is not None and uses_artist_wordmark(comp):
@@ -48,14 +51,37 @@ def draw_header(c: Canvas, w: float, mx: float, top_y: float, content_w: float, 
             if name:
                 c.setFillColorRGB(*ink)
                 c.setFont(fonts["bold"], 15)
-                c.drawString(mx, top_y - 11, name)
-                block_h = 18
-    rule_y = top_y - block_h - 30
+                # Leave the right side to the issuer block; a quote has none.
+                name_w = content_w if quote else content_w * 0.55 - 12
+                for line in wrap_text(name, fonts["bold"], 15, name_w):
+                    c.drawString(mx, top_y - 11 - block_h, line)
+                    block_h += 18
+    issuer_h = 0.0 if quote else draw_header_issuer(c, w - mx, top_y, content_w * 0.45, comp, fonts)
+    rule_y = top_y - max(block_h + 30, issuer_h + 14)
     c.setStrokeColorRGB(*ink)
     c.setLineWidth(0.75)
     c.line(mx, rule_y, w - mx, rule_y)
     c.setLineWidth(LAYOUT["line_width"])
     return rule_y
+
+
+def draw_header_issuer(c: Canvas, right: float, top_y: float, max_w: float, comp,
+                       fonts: dict[str, str]) -> float:
+    """Draw the issuer's name and address right-aligned; return the occupied height in pt."""
+    lines = [*issuer_names(comp), *issuer_address(comp)]
+    if not lines:
+        return 0.0
+    c.setFillColorRGB(*LAYOUT["col_muted"])
+    draw_tracked(c, right, top_y - 7, "RECHNUNGSAUSSTELLER", fonts["medium"], 7, 1.0, align="right")
+    c.setFillColorRGB(*LAYOUT["col_ink"])
+    y = top_y - 21
+    for index, text in enumerate(lines):
+        font = fonts["bold"] if index == 0 else fonts["regular"]
+        for line in wrap_text(text, font, 9, max_w):
+            c.setFont(font, 9)
+            c.drawRightString(right, y, line)
+            y -= 12
+    return top_y - y - 9
 
 
 def draw_logo(c: Canvas, mx: float, top_y: float, comp) -> float:
@@ -556,18 +582,33 @@ def draw_tracked(c: Canvas, x: float, y: float, text: str, font: str, size: floa
     c.drawText(t)
 
 
-def issuer_lines(comp) -> list[str]:
+def issuer_names(comp) -> list[str]:
     legal_name = company_legal_name(comp)
-    artist_name = safe_str(get_attr(comp, "name"))
-    lines = [legal_name] if uses_artist_wordmark(comp) else [artist_name, legal_name]
+    names = [legal_name] if uses_artist_wordmark(comp) else [safe_str(get_attr(comp, "name")), legal_name]
+    return [name for name in names if name]
+
+
+def issuer_country(comp) -> str:
+    """The country, or '' for Germany, which a German invoice does not spell out."""
+    country = safe_str(get_attr(comp, "country"))
+    return "" if country.upper() in ("DE", "DEUTSCHLAND", "GERMANY") else country
+
+
+def issuer_street_and_city(comp) -> list[str]:
     street = safe_str(get_attr(comp, "street"))
     city = f"{safe_str(get_attr(comp, 'postal_code'))} {safe_str(get_attr(comp, 'city'))}".strip()
-    lines.append(", ".join(part for part in (street, city) if part))
-    country = safe_str(get_attr(comp, "country"))
-    if country and country.upper() not in ("DE", "DEUTSCHLAND", "GERMANY"):
-        lines.append(country)
+    return [part for part in (street, city) if part]
+
+
+def issuer_address(comp) -> list[str]:
+    return [line for line in (*issuer_street_and_city(comp), issuer_country(comp)) if line]
+
+
+def issuer_lines(comp) -> list[str]:
+    lines = [*issuer_names(comp), ", ".join(issuer_street_and_city(comp)), issuer_country(comp)]
     if uses_artist_wordmark(comp):
-        lines.append(f"{artist_name} ist der Künstlername von {legal_name}.")
+        artist_name = safe_str(get_attr(comp, "name"))
+        lines.append(f"{artist_name} ist der Künstlername von {company_legal_name(comp)}.")
     return [line for line in lines if line]
 
 
