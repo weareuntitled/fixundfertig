@@ -62,6 +62,14 @@ def _make_invoice_with_pdf(invoice_id: int = 1, pdf_bytes: bytes = b"%PDF-1.4\nt
     )
 
 
+@pytest.fixture(autouse=True)
+def _ownership_is_tested_elsewhere(monkeypatch):
+    """Die Testdoubles hier haben keine Firma; die Besitzprüfung testet test_api_ownership.py."""
+    ownership = importlib.import_module("ownership")
+    for module in (ownership, importlib.import_module("invoices")):
+        monkeypatch.setattr(module, "ensure_invoice_access", lambda *a: None)
+        monkeypatch.setattr(module, "ensure_customer_access", lambda *a: None)
+
 @pytest.fixture
 def invoices_app():
     app = _build_test_app()

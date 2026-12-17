@@ -34,6 +34,7 @@ from data import Company, Customer, Document, Invoice, InvoiceItem as InvoiceIte
 from data import DocumentType, InvoiceAttachment, InvoiceRevision, InvoiceStatus
 from actions import delete_invoice
 from dependencies import db_session, get_current_company, require_session_auth
+from ownership import ensure_customer_access, ensure_invoice_access, require_own_invoice
 from invoice_numbering import build_invoice_filename
 from logic import document_vat_rate, finalize_invoice_logic, recompute_total_brutto
 from logic.invoice import MixedVatRatesError, company_payment_term_days, invoice_net_total
@@ -90,20 +91,13 @@ from services.payment import check_payment, create_payment_link
 logger = logging.getLogger(__name__)
 
 
-router = APIRouter(prefix="/api/invoices", tags=["invoices"])
+router = APIRouter(prefix="/api/invoices", tags=["invoices"], dependencies=[Depends(require_own_invoice)])
 
 
-def _company_of_document(session: Session, invoice: Invoice, user_id: int, selected: Company) -> Company:
-    """Die Firma, die den Beleg ausstellt, nicht die gerade in der App ausgewählte.
-
-    Nur Altbelege ohne Firma fallen auf die ausgewählte zurück; fremde Belege → 404.
-    """
+def _company_of_document(session: Session, invoice: Invoice, selected: Company) -> Company:
+    """Die Firma, die den Beleg ausstellt; nur Altbelege ohne Firma nutzen die ausgewählte."""
     company = session.get(Company, int(invoice.company_id)) if invoice.company_id else None
-    if company is None:
-        return selected
-    if company.user_id is not None and int(company.user_id) != int(user_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
-    return company
+    return company or selected
 
 
 @router.post("/{invoice_id}/duplicate", response_model=InvoiceRead, status_code=status.HTTP_201_CREATED)
@@ -120,7 +114,7 @@ def duplicate_invoice(
     invoice = session.get(Invoice, invoice_id)
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
-    company = _company_of_document(session, invoice, _user_id, company)
+    company = _company_of_document(session, invoice, company)
 
     is_quote = getattr(invoice, "document_type", None) == DocumentType.QUOTE
     items = [
@@ -556,6 +550,7 @@ def bulk_status_update(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Invoice {inv_id} not found",
             )
+        ensure_invoice_access(session, invoice, _user_id)
         _ensure_status_allowed(session, invoice, payload.status)
         invoice.status = payload.status
         invoice.revision_nr = int(invoice.revision_nr or 0) + 1
@@ -911,6 +906,9 @@ def create_invoice(
     else:
         # Ohne ausdrücklichen Status: ein Angebot startet im Entwurf, eine Rechnung offen.
         doc_status = InvoiceStatus.DRAFT if document_type == DocumentType.QUOTE else InvoiceStatus.OPEN
+    customer = session.get(Customer, payload.customer_id)
+    if customer is not None:
+        ensure_customer_access(session, customer, _user_id)
     try:
         inv_id = finalize_invoice_logic(
             session=session,
@@ -1210,7 +1208,7 @@ def send_invoice_email_endpoint(
     invoice = session.get(Invoice, invoice_id)
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
-    company = _company_of_document(session, invoice, _user_id, company)
+    company = _company_of_document(session, invoice, company)
 
     _ensure_down_payment_can_be_issued(session, invoice, InvoiceStatus.SENT)
     customer = session.get(Customer, invoice.customer_id) if invoice.customer_id else None
