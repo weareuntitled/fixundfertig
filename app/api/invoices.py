@@ -93,6 +93,19 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/invoices", tags=["invoices"])
 
 
+def _company_of_document(session: Session, invoice: Invoice, user_id: int, selected: Company) -> Company:
+    """Die Firma, die den Beleg ausstellt, nicht die gerade in der App ausgewählte.
+
+    Nur Altbelege ohne Firma fallen auf die ausgewählte zurück; fremde Belege → 404.
+    """
+    company = session.get(Company, int(invoice.company_id)) if invoice.company_id else None
+    if company is None:
+        return selected
+    if company.user_id is not None and int(company.user_id) != int(user_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    return company
+
+
 @router.post("/{invoice_id}/duplicate", response_model=InvoiceRead, status_code=status.HTTP_201_CREATED)
 def duplicate_invoice(
     invoice_id: int,
@@ -107,6 +120,7 @@ def duplicate_invoice(
     invoice = session.get(Invoice, invoice_id)
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    company = _company_of_document(session, invoice, _user_id, company)
 
     is_quote = getattr(invoice, "document_type", None) == DocumentType.QUOTE
     items = [
@@ -1196,6 +1210,7 @@ def send_invoice_email_endpoint(
     invoice = session.get(Invoice, invoice_id)
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    company = _company_of_document(session, invoice, _user_id, company)
 
     _ensure_down_payment_can_be_issued(session, invoice, InvoiceStatus.SENT)
     customer = session.get(Customer, invoice.customer_id) if invoice.customer_id else None
