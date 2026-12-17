@@ -9,7 +9,7 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
 
 from .invoice_pdf_layout import (
-    LAYOUT, InvItem, format_amount, format_date, format_money, format_vat_rate, get_attr, group_iban,
+    LAYOUT, InvItem, format_date, format_money, format_pdf_quantity, format_vat_rate, get_attr, group_iban,
     prefixed_value, safe_str, wrap_paragraphs, wrap_text,
 )
 
@@ -179,7 +179,7 @@ def draw_title_block(c: Canvas, w: float, mx: float, y: float, content_w: float,
         heading = "RECHNUNG"
     c.setFillColorRGB(*LAYOUT["col_accent"])
     draw_tracked(c, mx, y, heading, fonts["medium"], 7.5, 1.6)
-    y -= 13
+    y -= 16
     if nr:
         c.setFillColorRGB(*ink)
         c.setFont(fonts["bold"], 11)
@@ -206,7 +206,7 @@ def draw_title_block(c: Canvas, w: float, mx: float, y: float, content_w: float,
         c.drawRightString(right - stringWidth(value, fonts["regular"], 9) - 4, date_y, label)
         c.setFillColorRGB(*ink)
         c.drawRightString(right, date_y, value)
-        date_y -= 13.5
+        date_y -= 16
     y = min(y, date_y - 10)
 
     subject = safe_str(get_attr(invoice, "subject", default=""))
@@ -238,10 +238,13 @@ def draw_title_block(c: Canvas, w: float, mx: float, y: float, content_w: float,
     return y
 
 
-def draw_identity_line(c: Canvas, mx: float, y: float, text: str, set_font) -> float:
-    set_font(bold=False, size=LAYOUT["fs_text"])
+def draw_identity_line(c: Canvas, mx: float, y: float, text: str, fonts: dict[str, str]) -> float:
+    """Künstler- oder Firmenname mit bürgerlichem Namen, abgesetzt unter der Einleitung."""
+    y -= 5
+    c.setFont(fonts["regular"], 9)
+    c.setFillColorRGB(*LAYOUT["col_ink"])
     c.drawString(mx, y, text)
-    return y - 16
+    return y - 13.5
 
 
 def draw_table(c: Canvas, w: float, mx: float, y: float, content_w: float, my_bot: float,
@@ -249,10 +252,10 @@ def draw_table(c: Canvas, w: float, mx: float, y: float, content_w: float, my_bo
     gap = 9
     right = w - mx
     amount_right = right
-    price_right = amount_right - 66 - gap
-    qty_right = price_right - 66 - gap
+    price_right = amount_right - 62 - gap
+    qty_right = price_right - 62 - gap
     desc_x = mx + 24 + gap
-    desc_w = qty_right - 48 - gap - desc_x
+    desc_w = qty_right - 40 - gap - desc_x
     floor = my_bot + 20 * mm
     muted, ink, hair = LAYOUT["col_muted"], LAYOUT["col_ink"], LAYOUT["col_hair"]
 
@@ -290,7 +293,7 @@ def draw_table(c: Canvas, w: float, mx: float, y: float, content_w: float, my_bo
         for line in desc_lines:
             c.drawString(desc_x, ty, line)
             ty -= 13.5
-        c.drawRightString(qty_right, base, format_amount(it.quantity))
+        c.drawRightString(qty_right, base, format_pdf_quantity(it.quantity))
         c.drawRightString(price_right, base, format_money(it.unit_price))
         c.setFont(fonts["medium"], 9)
         c.drawRightString(amount_right, base, format_money(it.amount))
@@ -367,22 +370,23 @@ def deduction_label(row: dict) -> str:
 
 def draw_final_totals(c: Canvas, w: float, mx: float, y: float, content_w: float, my_bot: float,
                       summen: Belegsummen, is_small_business: bool,
-                      due_str: str, new_page, fonts: dict[str, str]) -> float:
+                      due_str: str, new_page, fonts: dict[str, str], show_note: bool = False) -> float:
     """Schlussrechnung block in reading order: Gesamtleistung, one „abzüglich“ line per
     down payment, then the Restbetrag below an accent line that touches no text.
 
-    Kleinunternehmer get no tax column, no tax amounts and no tax sentence.
+    Kleinunternehmer get one amount column: no tax column and no tax amounts. The § 19
+    note stands below unless the intro already says it (``show_note``).
     """
     right = w - mx
     ink, muted, hair = LAYOUT["col_ink"], LAYOUT["col_muted"], LAYOUT["col_hair"]
     show_tax = not is_small_business
     total_right = right
     tax_right = right - 105
-    net_right = right - 210 if show_tax else right - 110
-    label_w = net_right - 70 - mx
+    net_right = right - 210
+    label_w = (net_right if show_tax else total_right) - 80 - mx
 
-    y -= 16.5
-    block_estimate = 150 + 30 * len(summen.deductions)
+    y -= 30
+    block_estimate = 165 + 30 * len(summen.deductions)
     if y - block_estimate < my_bot + 20 * mm:
         y = new_page()
 
@@ -407,8 +411,8 @@ def draw_final_totals(c: Canvas, w: float, mx: float, y: float, content_w: float
         for line in lines:
             c.drawString(mx, base, line)
             base -= 13.5
-        c.drawRightString(net_right, y, format_money(net_value))
         if show_tax:
+            c.drawRightString(net_right, y, format_money(net_value))
             c.drawRightString(tax_right, y, format_money(tax_value))
         c.drawRightString(total_right, y, format_money(total_value))
         bottom = base + 13.5 - 6
@@ -418,7 +422,7 @@ def draw_final_totals(c: Canvas, w: float, mx: float, y: float, content_w: float
         y = bottom - 12
 
     rows = [("Gesamtleistung", summen.net, summen.tax, summen.gross)] + [
-        (deduction_label({"nr": row.nr, "date": format_date(row.date)}), row.net, row.tax, row.gross)
+        (deduction_label({"nr": row.nr, "date": format_date(row.date)}), -row.net, -row.tax, -row.gross)
         for row in summen.deductions
     ]
     for index, (label, net_value, tax_value, total_value) in enumerate(rows):
@@ -437,12 +441,14 @@ def draw_final_totals(c: Canvas, w: float, mx: float, y: float, content_w: float
     c.setFont(fonts["bold"], 9)
     c.setFillColorRGB(*ink)
     c.drawString(mx, y, "Restbetrag")
-    c.drawRightString(net_right, y, format_money(summen.rest_net))
     if show_tax:
+        c.drawRightString(net_right, y, format_money(summen.rest_net))
         c.drawRightString(tax_right, y, format_money(summen.rest_tax))
     c.setFont(fonts["bold"], 12)
     c.drawRightString(total_right, y, format_money(summen.rest_gross))
     y -= 18
+    if is_small_business and show_note:
+        y = draw_note(c, mx, y, content_w, LAYOUT["txt_small_biz"], fonts)
     # Die Schlussrechnung ist eine Forderung: sie nennt ihr Zahlungsziel.
     return draw_due_line(c, mx, y, due_str, fonts)
 
@@ -498,7 +504,7 @@ def draw_payment_box(c: Canvas, w: float, mx: float, y: float, content_w: float,
     row_heights = [13.5 * len(lines) + 7.5 for _, lines in laid_out]
 
     sentence_lines = wrap_text(sentence, fonts["regular"], 9, left_w)
-    left_h = 20 + 13.5 * len(sentence_lines)
+    left_h = 27 + 13.5 * len(sentence_lines)
     right_h = sum(row_heights) - 7.5
     box_h = 2 * pad_y + max(left_h, right_h)
 
@@ -509,10 +515,10 @@ def draw_payment_box(c: Canvas, w: float, mx: float, y: float, content_w: float,
     c.roundRect(mx, y - box_h, content_w, box_h, 1.5, stroke=0, fill=1)
 
     c.setFillColorRGB(*LAYOUT["col_muted"])
-    draw_tracked(c, mx + pad_x, y - pad_y - 6, "ZAHLUNGSINFORMATIONEN", fonts["medium"], 7, 1.0)
+    draw_tracked(c, mx + pad_x, y - pad_y - 10, "ZAHLUNGSINFORMATIONEN", fonts["medium"], 7, 1.0)
     c.setFillColorRGB(*LAYOUT["col_ink"])
     c.setFont(fonts["regular"], 9)
-    ty = y - pad_y - 20
+    ty = y - pad_y - 27
     for line in sentence_lines:
         c.drawString(mx + pad_x, ty, line)
         ty -= 13.5

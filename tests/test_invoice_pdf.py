@@ -70,3 +70,9 @@ def test_render_invoice_pdf_long_names_returns_bytes() -> None:
     # Nicht-leere PDF-Ausgabe sicherstellen
     assert len(pdf_bytes) > 0
 
+
+
+def test_pdf_quantities_use_a_comma_and_no_empty_decimals() -> None:
+    from services.invoice_pdf_layout import format_pdf_quantity
+
+    assert [format_pdf_quantity(v) for v in (1, 1.5, 0.25, 10, 1500, 0)] == ["1", "1,5", "0,25", "10", "1.500", "0"]

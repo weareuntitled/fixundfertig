@@ -109,8 +109,6 @@ def render_invoice_to_pdf_bytes(invoice, company=None, customer=None, summen: Be
     keywords = stamp(nr, item_iter, float(summen.payable))
 
     fonts = FONTS
-    font_r = fonts["regular"]
-    font_b = fonts["bold"]
     w, h = A4
     mx = LAYOUT["margin_x"]
     my_bot = LAYOUT["margin_bottom"]
@@ -133,10 +131,6 @@ def render_invoice_to_pdf_bytes(invoice, company=None, customer=None, summen: Be
         c.setKeywords(keywords)
         c.setLineWidth(LAYOUT["line_width"])
 
-        def set_font(bold=False, size=10, color=LAYOUT["col_primary"]):
-            c.setFont(font_b if bold else font_r, size)
-            c.setFillColorRGB(*color)
-
         def page_footer() -> None:
             draw_footer(c, w, mx, content_w, my_bot, comp, company_tax_id, company_vat_id,
                         fonts, c.getPageNumber(), total_pages or 1, quote)
@@ -156,11 +150,12 @@ def render_invoice_to_pdf_bytes(invoice, company=None, customer=None, summen: Be
         # line (#496): its footer already names the Anbieter with the legal name.
         if (not quote and artist_name and legal_name and not uses_artist_wordmark(comp)
                 and not line_holds_artist_name_as_its_own_token):
-            y = draw_identity_line(c, mx, y, f"{artist_name} ({legal_name})", set_font)
+            y = draw_identity_line(c, mx, y, f"{artist_name} ({legal_name})", fonts)
         y -= 22
         y = draw_table(c, w, mx, y, content_w, my_bot, items, new_page, fonts)
         if summen.is_final_invoice:
-            y = draw_final_totals(c, w, mx, y, content_w, my_bot, summen, is_small_business, due_str, new_page, fonts)
+            y = draw_final_totals(c, w, mx, y, content_w, my_bot, summen, is_small_business, due_str, new_page, fonts,
+                                  show_note="§ 19" not in safe_str(get_attr(invoice, "intro_text", default="")))
         else:
             y = draw_totals(c, w, mx, y, content_w, my_bot, summen, is_small_business, due_str, new_page, fonts)
         if not quote:

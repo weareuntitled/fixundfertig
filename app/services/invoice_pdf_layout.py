@@ -27,7 +27,7 @@ FONTS = {"regular": "Helvetica", "medium": "Helvetica-Bold", "bold": "Helvetica-
 LAYOUT = {
     "margin_x": 16 * mm,
     "margin_top": 15 * mm,
-    "margin_bottom": 20 * mm,
+    "margin_bottom": 11 * mm,
     "fs_text": 10,
     "logo_max_w": 45 * mm,
     "logo_max_h": 25 * mm,
@@ -143,6 +143,11 @@ def format_vat_rate(percent: float | Decimal) -> str:
 def format_quantity(value) -> str:
     """2 -> '2', 1.5 -> '1.5'."""
     return f"{safe_float(value):g}"
+
+
+def format_pdf_quantity(value: float | Decimal) -> str:
+    """2 -> '2', 1.5 -> '1,5', 1500 -> '1.500' (höchstens zwei Nachkommastellen)."""
+    return format_amount(value).rstrip("0").rstrip(",")
 
 
 def document_items(document) -> list:

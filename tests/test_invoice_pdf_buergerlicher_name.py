@@ -350,7 +350,7 @@ def test_pdf_keeps_typed_quantity_and_unit_price() -> None:
     })
     strings = _extract_strings(render_invoice_to_pdf_bytes(invoice, company=company))
     assert "DJ-Set DanEP (Daniel Peters), 19.10." in strings
-    assert "3,00" in strings
+    assert "3" in strings
     assert "180,50 €" in strings
 
 

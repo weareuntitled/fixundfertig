@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 
 import pytest
 
@@ -172,9 +173,35 @@ def test_small_business_final_invoice_has_no_tax_lines_or_amounts(artist_api):
 
     assert invoice["total_brutto"] == 2000.0
     text = _flat_pdf(client, invoice["id"])
-    assert "Umsatzsteuer" not in text
+    assert text.count("Umsatzsteuer") == 1
+    assert "Als Kleinunternehmer im Sinne von § 19 Abs. 1 UStG wird keine Umsatzsteuer berechnet." in text
     assert "380,00" not in text
     assert "Restbetrag" in text
+
+
+def test_small_business_final_invoice_prints_every_amount_once(artist_api):
+    client, _company, payload, _session = artist_api
+    quote = _create_quote(client, payload, vat_rate=0)
+    sent = _down_payment(client, quote["id"], 0)
+    _send(client, sent["id"])
+    invoice = _final(client, quote["id"]).json()
+
+    text = _flat_pdf(client, invoice["id"])
+    block = text[text.index("ABRECHNUNG"):text.index("Zahlbar bis")]
+
+    assert re.findall(r"-?[\d.]+,\d\d €", block) == ["4.000,00 €", "-2.000,00 €", "2.000,00 €"]
+
+
+def test_small_business_note_is_not_repeated_when_the_intro_has_it(artist_api):
+    client, _company, payload, _session = artist_api
+    quote = _create_quote(client, payload, vat_rate=0)
+    sent = _down_payment(client, quote["id"], 0)
+    _send(client, sent["id"])
+    invoice = _final(client, quote["id"]).json()
+    note = "Als Kleinunternehmer im Sinne von § 19 Abs. 1 UStG wird keine Umsatzsteuer berechnet."
+    assert client.put(f"/api/invoices/{invoice['id']}", json={"intro_text": note}).status_code == 200
+
+    assert _flat_pdf(client, invoice["id"]).count("§ 19") == 1
 
 
 def test_changing_a_position_changes_the_rest_amount(artist_api):
