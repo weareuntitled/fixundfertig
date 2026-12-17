@@ -32,6 +32,12 @@ class InvoiceItem(BaseModel):
     unit_price: float = Field(ge=0, le=1_000_000_000)
 
 
+class InvoiceDraftItem(InvoiceItem):
+    """Position beim Anlegen; ein eigener Steuersatz muss dem des Belegs entsprechen (#509)."""
+
+    tax_rate: float | None = Field(default=None, ge=0, le=100)
+
+
 class PaymentInstallment(BaseModel):
     """Eine Rate des Zahlungsplans eines Angebots (Prozent vom Bruttobetrag + Anlass)."""
 
@@ -85,7 +91,7 @@ class InvoiceDraft(BaseModel):
     vat_rate: float = Field(default=19.0, ge=0, le=100)
     ust_enabled: bool = Field(default=True)
     intro_text: str = Field(default="", max_length=2000)
-    items: list[InvoiceItem] = Field(default_factory=list)
+    items: list[InvoiceDraftItem] = Field(default_factory=list)
     notes: str = Field(default="", max_length=2000)
     status: InvoiceStatus = "OPEN"
     payment_plan: list[PaymentInstallment] = Field(default_factory=list)
@@ -141,27 +147,36 @@ class LinkedInvoiceRead(BaseModel):
     is_final_invoice: bool = False
 
 
-class FinalDeductionRead(BaseModel):
-    """Eine von der Schlussrechnung abgezogene Abschlagsrechnung (#496)."""
+class DeductionRead(BaseModel):
+    """Eine von der Schlussrechnung abgezogene Abschlagsrechnung (#510)."""
 
     id: int
-    nr: str = ""
-    date: str = ""
-    net: float = 0.0
-    tax: float = 0.0
-    total: float = 0.0
-
-
-class FinalBreakdownRead(BaseModel):
-    """Gesamtleistung, Abzüge und Restbetrag einer Schlussrechnung, wie im PDF (#496)."""
-
+    nr: str
+    date: str
     net: float
     tax: float
     gross: float
-    deductions: list[FinalDeductionRead] = Field(default_factory=list)
+
+
+class TotalsRead(BaseModel):
+    """Belegsummen eines Belegs (#507), berechnet in `logic.belegsummen`.
+
+    `vat_rate` in Prozent (0 ohne USt, z. B. Kleinunternehmer). Bei einer
+    Schlussrechnung sind `net`/`tax`/`gross` die Gesamtleistung, `deductions` die
+    abgezogenen Abschlagsrechnungen und `rest_net`/`rest_tax` der Restbetrag (#510);
+    bei anderen Belegen ist `deductions` leer und der Rest gleich Netto/Steuer.
+    `payable` ist der zahlbare Betrag (bei einer Schlussrechnung der Restbetrag)
+    und entspricht `total_brutto` des Belegs.
+    """
+
+    net: float
+    vat_rate: float
+    tax: float
+    gross: float
+    deductions: list[DeductionRead] = Field(default_factory=list)
     rest_net: float
     rest_tax: float
-    rest: float
+    payable: float
 
 
 class BillingActionRead(BaseModel):
@@ -226,6 +241,9 @@ class InvoiceRead(BaseModel):
     # damit zeigt die Angebotsseite Netto, USt und Gesamt statt einer Summe.
     total_net: float = 0.0
     vat_rate: float = 0.0
+    # Belegsummen (#507): Netto, Satz, USt, Brutto, zahlbar. None, wenn die
+    # festgehaltenen Abzüge einer Schlussrechnung beschädigt sind.
+    totals: TotalsRead | None = None
     status: InvoiceStatus = "DRAFT"
     revision_nr: int = 0
     updated_at: str = ""
@@ -236,8 +254,6 @@ class InvoiceRead(BaseModel):
     down_payment_index: int | None = None
     # Schlussrechnung (#491): eigener Marker.
     is_final_invoice: bool = False
-    # Schlussrechnung (#496): Aufschlüsselung für die Rechnungsseite, sonst None.
-    final_breakdown: FinalBreakdownRead | None = None
     linked_invoices: list[LinkedInvoiceRead] = Field(default_factory=list)
     payment_link_url: str = ""
     payment_provider: str = ""

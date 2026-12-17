@@ -221,7 +221,7 @@ def test_duplicate_invoice_returns_404_when_not_found(invoices_app) -> None:
 @pytest.mark.skipif(build_invoices_router is None, reason="app.api.invoices.router not yet implemented")
 def test_duplicate_invoice_creates_draft_copy(invoices_app, monkeypatch) -> None:
     app, _ = invoices_app
-    comp = SimpleNamespace(id=1)
+    comp = SimpleNamespace(id=1, user_id=None)
     orig = SimpleNamespace(
         id=1,
         customer_id=5,
@@ -277,7 +277,9 @@ def test_duplicate_invoice_creates_draft_copy(invoices_app, monkeypatch) -> None
     )
 
     session_mock = MagicMock()
-    session_mock.get.side_effect = lambda model, id: {1: orig, 2: new_draft}.get(id)
+    session_mock.get.side_effect = lambda model, id: (
+        comp if model is invoices_module.Company else {1: orig, 2: new_draft}.get(id)
+    )
 
     monkeypatch.setattr(invoices_module, "finalize_invoice_logic", lambda *a, **k: 2)
 

@@ -27,6 +27,7 @@ from typing import Iterator
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import object_session, selectinload
+from sqlalchemy.orm.exc import UnmappedInstanceError
 from sqlmodel import Session, select
 
 from data import Company, Customer, Document, Invoice, InvoiceItem as InvoiceItemModel
@@ -35,8 +36,8 @@ from actions import delete_invoice
 from dependencies import db_session, get_current_company, require_session_auth
 from invoice_numbering import build_invoice_filename
 from logic import document_vat_rate, finalize_invoice_logic, recompute_total_brutto
-from logic.invoice import company_payment_term_days
-from logic.invoice import invoice_net_total
+from logic.invoice import MixedVatRatesError, company_payment_term_days, invoice_net_total
+from logic.belegsummen import Belegsummen
 from logic.document_status import (
     accepted_quote_status_reason,
     creation_status_reason,
@@ -44,7 +45,8 @@ from logic.document_status import (
     is_rejected_quote,
     status_not_allowed_reason,
 )
-from logic.final_invoice import final_invoice_totals, final_deductions
+from logic.belegsummen import Belegsummen
+from logic.belegsummen_zugang import belegsummen_for_invoice
 from logic.quote_billing import BillingConflict, lock_quote_for_billing, quote_billing, quote_settlement
 from logic.quote_conversion import (
     create_down_payment_invoice,
@@ -64,8 +66,7 @@ from schemas.invoice import (
     DownPaymentRequest,
     InvoiceAttachmentCreate,
     InvoiceAttachmentRead,
-    FinalBreakdownRead,
-    FinalDeductionRead,
+    DeductionRead,
     InvoiceDraft,
     InvoiceItem,
     InvoiceRead,
@@ -76,6 +77,7 @@ from schemas.invoice import (
     InvoiceStatusUpdate,
     InvoiceUpdate,
     PaymentInstallmentRead,
+    TotalsRead,
 )
 from services.documents import build_download_filename, read_document_bytes
 from services.email import send_email
@@ -89,6 +91,19 @@ logger = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/api/invoices", tags=["invoices"])
+
+
+def _company_of_document(session: Session, invoice: Invoice, user_id: int, selected: Company) -> Company:
+    """Die Firma, die den Beleg ausstellt, nicht die gerade in der App ausgewählte.
+
+    Nur Altbelege ohne Firma fallen auf die ausgewählte zurück; fremde Belege → 404.
+    """
+    company = session.get(Company, int(invoice.company_id)) if invoice.company_id else None
+    if company is None:
+        return selected
+    if company.user_id is not None and int(company.user_id) != int(user_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    return company
 
 
 @router.post("/{invoice_id}/duplicate", response_model=InvoiceRead, status_code=status.HTTP_201_CREATED)
@@ -105,6 +120,7 @@ def duplicate_invoice(
     invoice = session.get(Invoice, invoice_id)
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    company = _company_of_document(session, invoice, _user_id, company)
 
     is_quote = getattr(invoice, "document_type", None) == DocumentType.QUOTE
     items = [
@@ -268,7 +284,7 @@ def extend_quote_validity(
     session.add(quote)
     session.commit()
     session.refresh(quote)
-    _rerender_quote_pdf(session, quote)
+    _rerender_document_pdf(session, quote)
     return _to_read_model(quote)
 
 
@@ -290,18 +306,16 @@ def _document_type_value(invoice: Invoice) -> str:
     return doc_type.value if hasattr(doc_type, "value") else str(doc_type)
 
 
-def _final_invoice_down_payments(session: Session | None, invoice) -> list[dict] | None:
-    """Die Abschlagsrechnungen, die eine Schlussrechnung abzieht; None für andere Dokumente."""
-    if not getattr(invoice, "is_final_invoice", False):
-        return None
+def _document_summen(session: Session | None, invoice) -> Belegsummen:
+    """Belegsummen eines gespeicherten Belegs; beschädigte Abzüge einer Schlussrechnung → 409."""
     try:
-        return [row.as_dict() for row in final_deductions(invoice)]
+        return belegsummen_for_invoice(invoice, session)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _render_document_pdf(session: Session | None, invoice, company=None, customer=None) -> bytes:
-    """PDF eines Dokuments; eine Schlussrechnung zieht ihre Abschlagsrechnungen ab."""
+    """PDF eines Dokuments mit seinen Belegsummen (Schlussrechnung: Abzüge und Rest)."""
     comp = company or getattr(invoice, "company", None)
     cust = customer or getattr(invoice, "customer", None)
     if session is not None:
@@ -313,7 +327,7 @@ def _render_document_pdf(session: Session | None, invoice, company=None, custome
         invoice=invoice,
         company=comp,
         customer=cust,
-        down_payments=_final_invoice_down_payments(session, invoice),
+        summen=_document_summen(session, invoice),
     )
 
 
@@ -391,27 +405,30 @@ def _settlement_read(invoice: Invoice) -> QuoteSettlementRead | None:
     return QuoteSettlementRead(**quote_settlement(session, invoice).as_dict())
 
 
-def _final_breakdown(invoice: Invoice) -> FinalBreakdownRead | None:
-    """Gesamtleistung, Abzüge und Restbetrag einer Schlussrechnung; None für andere Dokumente."""
-    # Nur eine echte Schlussrechnung mit Angebot: eine entkoppelte Instanz (Mock,
-    # Testdouble) trägt keine Sitzung und keine Angebots-ID.
-    if getattr(invoice, "is_final_invoice", False) is not True:
-        return None
-    quote_id = getattr(invoice, "quote_id", None)
-    if not isinstance(quote_id, int):
-        return None
-    session = object_session(invoice)
-    if session is None:
-        return None
+def _summen(invoice: Invoice) -> Belegsummen | None:
+    """Belegsummen des Belegs; None bei beschädigten Schlussrechnungs-Abzügen."""
     try:
-        rows = final_deductions(invoice)
+        session = object_session(invoice)
+    except UnmappedInstanceError:  # entkoppelte Testdoubles tragen keine Sitzung
+        session = None
+    try:
+        return belegsummen_for_invoice(invoice, session)
     except ValueError:
         return None
-    totals = final_invoice_totals(invoice_net_total(invoice), document_vat_rate(invoice), rows)
-    return FinalBreakdownRead(
-        net=totals["net"], tax=totals["tax"], gross=totals["gross"],
-        deductions=[FinalDeductionRead(**row.as_dict()) for row in rows],
-        rest_net=totals["rest_net"], rest_tax=totals["rest_tax"], rest=totals["rest"],
+
+
+def _totals_read(summen: Belegsummen | None) -> TotalsRead | None:
+    """Belegsummen für die API-Antwort (#507)."""
+    if summen is None:
+        return None
+    return TotalsRead(
+        net=float(summen.net), vat_rate=float(summen.vat_rate), tax=float(summen.tax),
+        gross=float(summen.gross),
+        deductions=[
+            DeductionRead(id=d.id, nr=d.nr, date=d.date, net=float(d.net), tax=float(d.tax), gross=float(d.gross))
+            for d in summen.deductions
+        ],
+        rest_net=float(summen.rest_net), rest_tax=float(summen.rest_tax), payable=float(summen.payable),
     )
 
 
@@ -427,6 +444,9 @@ def _to_read_model(invoice: Invoice) -> InvoiceRead:
         ))
     attachments = [_attachment_to_read(attachment) for attachment in invoice.attachments]
     quote = getattr(invoice, "quote", None)
+    summen = _summen(invoice)
+    # Die Raten rechnen aus demselben Brutto, das der Beleg ausweist (#512).
+    plan_gross = float(summen.gross) if summen is not None else float(invoice.total_brutto or 0.0)
     return InvoiceRead(
         id=int(invoice.id),
         customer_id=int(invoice.customer_id),
@@ -449,6 +469,7 @@ def _to_read_model(invoice: Invoice) -> InvoiceRead:
         total_brutto=float(invoice.total_brutto or 0.0),
         total_net=invoice_net_total(invoice),
         vat_rate=document_vat_rate(invoice),
+        totals=_totals_read(summen),
         status=invoice.status.value if hasattr(invoice.status, "value") else str(invoice.status),
         revision_nr=int(invoice.revision_nr or 0),
         updated_at=invoice.updated_at or "",
@@ -461,7 +482,6 @@ def _to_read_model(invoice: Invoice) -> InvoiceRead:
             else None
         ),
         is_final_invoice=bool(getattr(invoice, "is_final_invoice", False)),
-        final_breakdown=_final_breakdown(invoice),
         linked_invoices=[
             LinkedInvoiceRead(
                 id=int(linked.id),
@@ -485,7 +505,7 @@ def _to_read_model(invoice: Invoice) -> InvoiceRead:
         payment_plan=[
             PaymentInstallmentRead(**rate)
             for rate in installments_with_amounts(
-                getattr(invoice, "payment_plan", None), float(invoice.total_brutto or 0.0)
+                getattr(invoice, "payment_plan", None), plan_gross
             )
         ],
         billing=_billing_read(invoice),
@@ -646,7 +666,7 @@ def update_invoice(
     # Die Empfängeradresse bleibt auch bei einem angenommenen Angebot korrigierbar.
     if payload.model_fields_set - _ADDRESS_CORRECTION_FIELDS:
         _ensure_quote_editable(invoice)
-    _final_invoice_down_payments(session, invoice)
+    _document_summen(session, invoice)
 
     if invoice.document_type == DocumentType.QUOTE:
         from datetime import date
@@ -853,6 +873,22 @@ def download_invoice_pdf(
     )
 
 
+def _items_with_rates(payload: InvoiceDraft) -> list[dict]:
+    """Positionen mit Steuersatz: der eigene Satz einer Position, sonst der des Belegs.
+
+    Ohne ausdrücklichen Belegsatz gilt ein einheitlicher Positionssatz als Belegsatz.
+    """
+    own_rates = {it.tax_rate for it in payload.items if it.tax_rate is not None}
+    document_rate = payload.vat_rate
+    if "vat_rate" not in payload.model_fields_set and len(own_rates) == 1:
+        document_rate = own_rates.pop()
+    return [
+        it.model_dump(exclude={"tax_rate"})
+        | {"tax_rate": document_rate if it.tax_rate is None else it.tax_rate}
+        for it in payload.items
+    ]
+
+
 @router.post("", response_model=InvoiceRead, status_code=status.HTTP_201_CREATED)
 def create_invoice(
     payload: InvoiceDraft,
@@ -889,7 +925,7 @@ def create_invoice(
                 "recipient_postal_code": payload.recipient_postal_code,
                 "recipient_city": payload.recipient_city,
             },
-            items=[it.model_dump() | {"tax_rate": payload.vat_rate} for it in payload.items],
+            items=_items_with_rates(payload),
             ust_enabled=payload.ust_enabled,
             status=doc_status,
             subject=payload.subject,
@@ -901,6 +937,9 @@ def create_invoice(
             payment_plan=payload.payment_plan,
             payment_term_days=payload.payment_term_days,
         )
+    except MixedVatRatesError as e:
+        session.rollback()
+        raise HTTPException(status_code=422, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     session.commit()
@@ -914,11 +953,8 @@ def create_invoice(
 # ── Invoice Item CRUD ──
 
 
-def _rerender_quote_pdf(session: Session, invoice: Invoice) -> None:
-    """Keep a quote's or final invoice's stored PDF in step with its positions (preview = download)."""
-    is_final = bool(getattr(invoice, "is_final_invoice", False))
-    if getattr(invoice, "document_type", None) != DocumentType.QUOTE and not is_final:
-        return
+def _rerender_document_pdf(session: Session, invoice: Invoice) -> None:
+    """Keep the stored PDF in step with the document's positions (preview = download)."""
     invoice.pdf_bytes = _render_document_pdf(session, invoice)
     session.add(invoice)
     session.commit()
@@ -977,7 +1013,7 @@ def add_invoice_item(
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
     _ensure_quote_editable(invoice)
-    _final_invoice_down_payments(session, invoice)
+    _document_summen(session, invoice)
     vat_rate = document_vat_rate(invoice)
     item = InvoiceItemModel(
         invoice_id=invoice_id,
@@ -993,7 +1029,7 @@ def add_invoice_item(
     session.add(invoice)
     session.commit()
     session.refresh(invoice)
-    _rerender_quote_pdf(session, invoice)
+    _rerender_document_pdf(session, invoice)
     return _to_read_model(invoice)
 
 
@@ -1010,7 +1046,7 @@ def update_invoice_item(
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
     _ensure_quote_editable(invoice)
-    _final_invoice_down_payments(session, invoice)
+    _document_summen(session, invoice)
     item = session.get(InvoiceItemModel, item_id)
     if not item or item.invoice_id != invoice_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
@@ -1025,7 +1061,7 @@ def update_invoice_item(
     session.add(invoice)
     session.commit()
     session.refresh(invoice)
-    _rerender_quote_pdf(session, invoice)
+    _rerender_document_pdf(session, invoice)
     return _to_read_model(invoice)
 
 
@@ -1041,7 +1077,7 @@ def delete_invoice_item(
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
     _ensure_quote_editable(invoice)
-    _final_invoice_down_payments(session, invoice)
+    _document_summen(session, invoice)
     item = session.get(InvoiceItemModel, item_id)
     if not item or item.invoice_id != invoice_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
@@ -1054,7 +1090,7 @@ def delete_invoice_item(
     session.add(invoice)
     session.commit()
     session.refresh(invoice)
-    _rerender_quote_pdf(session, invoice)
+    _rerender_document_pdf(session, invoice)
     return _to_read_model(invoice)
 
 
@@ -1174,6 +1210,7 @@ def send_invoice_email_endpoint(
     invoice = session.get(Invoice, invoice_id)
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    company = _company_of_document(session, invoice, _user_id, company)
 
     _ensure_down_payment_can_be_issued(session, invoice, InvoiceStatus.SENT)
     customer = session.get(Customer, invoice.customer_id) if invoice.customer_id else None
@@ -1186,7 +1223,7 @@ def send_invoice_email_endpoint(
     quote = invoice.document_type == DocumentType.QUOTE
     if quote:
         # A quote may have changed since its PDF was stored: always send the current one.
-        _rerender_quote_pdf(session, invoice)
+        _rerender_document_pdf(session, invoice)
     pdf_bytes = _resolve_invoice_pdf_bytes(invoice, session)
     if not quote:
         pdf_bytes = _pdf_showing_the_invoice(session, invoice, pdf_bytes)
@@ -1204,7 +1241,7 @@ def send_invoice_email_endpoint(
         customer=customer,
         invoice=invoice,
         message=payload.message,
-        down_payments=_final_invoice_down_payments(session, invoice),
+        summen=_document_summen(session, invoice),
     )
 
     smtp_config = {
