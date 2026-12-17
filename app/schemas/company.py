@@ -44,6 +44,7 @@ class CompanyRead(BaseModel):
     invoice_filename_template: str = "rechnung_{nr}"
     next_quote_nr: int = 10000
     quote_prefix: str = "A-"
+    payment_term_days: int = 5
     logo_url: str = ""
     stripe_secret_key: str = ""
     stripe_publishable_key: str = ""
@@ -86,6 +87,7 @@ class CompanyUpdate(BaseModel):
     invoice_filename_template: str | None = None
     next_quote_nr: int | None = None
     quote_prefix: str | None = None
+    payment_term_days: int | None = Field(default=None, ge=0, le=365)
     stripe_secret_key: str | None = None
     stripe_publishable_key: str | None = None
     paypal_email: str | None = None

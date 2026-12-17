@@ -131,3 +131,26 @@ def test_creating_a_document_with_one_rate_on_every_position_succeeds(artist_api
     doc = response.json()
     assert doc["vat_rate"] == 7
     assert doc["total_brutto"] == 214
+
+
+@pytest.mark.parametrize("change", ["add", "update", "delete"])
+def test_invoice_download_shows_the_new_amount_after_every_position_change(artist_api, change):
+    """Auch eine normale Rechnung liefert nach einer Positionsänderung kein altes PDF (#517)."""
+    client, company, payload, _ = artist_api
+    company.is_small_business = False
+    items = [{"description": "Set", "quantity": 1, "unit_price": 300},
+             {"description": "Licht", "quantity": 1, "unit_price": 50}]
+    doc = client.post("/api/invoices", json=payload | {"vat_rate": 19, "items": items}).json()
+    url = f"/api/invoices/{doc['id']}/items"
+    item = {"description": "Anfahrt", "quantity": 1, "unit_price": 100}
+
+    if change == "add":
+        response, gross = client.post(url, json=item), "535,50 €"
+    elif change == "update":
+        response, gross = client.put(f"{url}/{doc['items'][0]['id']}", json=item), "178,50 €"
+    else:
+        response, gross = client.delete(f"{url}/{doc['items'][0]['id']}"), "59,50 €"
+    assert response.is_success, response.text
+
+    strings = pdf_strings(client.get(f"/api/invoices/{doc['id']}/download").content)
+    assert _vat_rows(strings)[-1] == gross

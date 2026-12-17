@@ -10,13 +10,14 @@ from reportlab.pdfgen.canvas import Canvas
 
 from .invoice_pdf_layout import (
     FONTS, LAYOUT, InvItem, document_items, format_date, format_money, format_service_period, get_attr, is_quote,
-    payment_due_date, safe_float, safe_str,
+    payment_due_date, payment_term_days, safe_float, safe_str,
 )
 from .invoice_pdf_draw import (
     draw_header, draw_recipient, draw_title_block, draw_identity_line,
     draw_table, draw_totals, draw_final_totals, draw_payment_box, draw_payment_plan, draw_footer,
     company_legal_name, uses_artist_wordmark,
 )
+from .invoice_pdf_stamp import stamp
 from .payment_plan import format_percent, installments_with_amounts
 
 if TYPE_CHECKING:
@@ -94,7 +95,7 @@ def render_invoice_to_pdf_bytes(invoice, company=None, customer=None, summen: Be
 
     quote = is_quote(invoice)
     # A quote asks for no payment: no "Zahlbar bis", no payment box.
-    due_str = "" if quote else payment_due_date(inv_date)
+    due_str = "" if quote else payment_due_date(inv_date, payment_term_days(invoice))
     valid_until = format_date(get_attr(invoice, "valid_until", default="")) if quote else ""
     inv_date = format_date(inv_date)
     # Installment amounts come from the gross total shown above them; invoices have no plan.
@@ -104,6 +105,8 @@ def render_invoice_to_pdf_bytes(invoice, company=None, customer=None, summen: Be
     ] if quote else []
 
     nr = safe_str(get_attr(invoice, "nr", "invoice_number", default=""))
+    # The send path compares this with the stored invoice to catch an outdated PDF.
+    keywords = stamp(nr, item_iter, float(summen.payable))
 
     fonts = FONTS
     font_r = fonts["regular"]
@@ -127,6 +130,7 @@ def render_invoice_to_pdf_bytes(invoice, company=None, customer=None, summen: Be
         c.setAuthor(company_name)
         c.setSubject(f"{doc_label} an {rec_name}" if rec_name else doc_label)
         c.setCreator("FixundFertig")
+        c.setKeywords(keywords)
         c.setLineWidth(LAYOUT["line_width"])
 
         def set_font(bold=False, size=10, color=LAYOUT["col_primary"]):
@@ -144,7 +148,7 @@ def render_invoice_to_pdf_bytes(invoice, company=None, customer=None, summen: Be
             return h - LAYOUT["margin_top"]
 
         top_y = h - LAYOUT["margin_top"]
-        rule_y = draw_header(c, w, mx, top_y, content_w, comp, fonts)
+        rule_y = draw_header(c, w, mx, top_y, content_w, comp, fonts, quote)
         y = draw_recipient(c, mx, rule_y, content_w, rec_name, rec_street, rec_zip, rec_city, rec_country, fonts, quote)
         y = draw_title_block(c, w, mx, y - 39, content_w, invoice, comp, nr, inv_date, service_date, fonts,
                              quote, valid_until)

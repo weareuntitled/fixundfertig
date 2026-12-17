@@ -36,7 +36,7 @@ from actions import delete_invoice
 from dependencies import db_session, get_current_company, require_session_auth
 from invoice_numbering import build_invoice_filename
 from logic import document_vat_rate, finalize_invoice_logic, recompute_total_brutto
-from logic.invoice import MixedVatRatesError, invoice_net_total
+from logic.invoice import MixedVatRatesError, company_payment_term_days, invoice_net_total
 from logic.belegsummen import Belegsummen
 from logic.document_status import (
     accepted_quote_status_reason,
@@ -83,6 +83,8 @@ from services.documents import build_download_filename, read_document_bytes
 from services.email import send_email
 from services.payment_plan import dump_payment_plan, installments_with_amounts, parse_payment_plan
 from services.invoice_email import build_invoice_email
+from services.invoice_pdf_layout import format_amount, payment_term_days
+from services.invoice_pdf_stamp import pdf_amount, pdf_matches_invoice
 from services.payment import check_payment, create_payment_link
 
 logger = logging.getLogger(__name__)
@@ -127,6 +129,9 @@ def duplicate_invoice(
             "valid_until": getattr(invoice, "valid_until", "") or "",
             "payment_plan": parse_payment_plan(getattr(invoice, "payment_plan", None)),
         }
+    else:
+        # Die Kopie behält das Zahlungsziel; Altbestand ohne Wert bekommt den Firmenstandard.
+        quote_options = {"payment_term_days": getattr(invoice, "payment_term_days", None)}
 
     try:
         inv_id = finalize_invoice_logic(
@@ -265,7 +270,7 @@ def extend_quote_validity(
     session.add(quote)
     session.commit()
     session.refresh(quote)
-    _rerender_quote_pdf(session, quote)
+    _rerender_document_pdf(session, quote)
     return _to_read_model(quote)
 
 
@@ -345,6 +350,11 @@ def _ensure_down_payment_can_be_issued(session: Session, invoice: Invoice, new_s
     if final:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail=f"Die Schlussrechnung {final.nr} rechnet den Rest bereits ab.")
+
+
+_ADDRESS_CORRECTION_FIELDS = frozenset(
+    {"recipient_name", "recipient_street", "recipient_postal_code", "recipient_city", "reason"}
+)
 
 
 def _ensure_quote_editable(invoice: Invoice) -> None:
@@ -434,6 +444,9 @@ def _to_read_model(invoice: Invoice) -> InvoiceRead:
         date=invoice.date or "",
         delivery_date=invoice.delivery_date or "",
         valid_until=getattr(invoice, "valid_until", "") or "",
+        payment_term_days=(
+            None if getattr(invoice, "document_type", None) == DocumentType.QUOTE else payment_term_days(invoice)
+        ),
         recipient_name=invoice.recipient_name or "",
         recipient_street=invoice.recipient_street or "",
         recipient_postal_code=invoice.recipient_postal_code or "",
@@ -632,13 +645,13 @@ def update_invoice(
 ):
     """Update invoice header fields. Creates revision record, re-renders PDF."""
     from datetime import datetime
-    from types import SimpleNamespace
-    from data import InvoiceRevision, Company, Customer
 
     invoice = session.get(Invoice, invoice_id)
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
-    _ensure_quote_editable(invoice)
+    # Die Empfängeradresse bleibt auch bei einem angenommenen Angebot korrigierbar.
+    if payload.model_fields_set - _ADDRESS_CORRECTION_FIELDS:
+        _ensure_quote_editable(invoice)
     _document_summen(session, invoice)
 
     if invoice.document_type == DocumentType.QUOTE:
@@ -656,6 +669,16 @@ def update_invoice(
 
     if (payload.customer_id is not None or payload.vat_rate is not None) and invoice.document_type != DocumentType.QUOTE:
         raise HTTPException(status_code=422, detail="Kunde und Umsatzsteuer können nur bei Angeboten geändert werden.")
+
+    if payload.payment_term_days is not None:
+        if invoice.document_type == DocumentType.QUOTE:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Angebote haben kein Zahlungsziel")
+        # Gestellte Rechnungen behalten ihr Fälligkeitsdatum.
+        if payload.payment_term_days != invoice.payment_term_days and invoice.status != InvoiceStatus.DRAFT:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Das Zahlungsziel lässt sich nur im Entwurf ändern.",
+            )
 
     new_customer = None
     if payload.customer_id is not None and payload.customer_id != invoice.customer_id:
@@ -693,6 +716,9 @@ def update_invoice(
         if plan_json != (invoice.payment_plan or "[]"):
             invoice.payment_plan = plan_json
             changed = True
+    if payload.payment_term_days is not None and payload.payment_term_days != invoice.payment_term_days:
+        invoice.payment_term_days = payload.payment_term_days
+        changed = True
     if payload.intro_text is not None and payload.intro_text != (invoice.intro_text or ""):
         invoice.intro_text = payload.intro_text
         changed = True
@@ -709,40 +735,7 @@ def update_invoice(
         invoice.revision_nr = int(invoice.revision_nr or 0) + 1
         invoice.updated_at = datetime.now().isoformat()
         try:
-            comp = session.get(Company, int(invoice.company_id)) if invoice.company_id else None
-            cust = session.get(Customer, int(invoice.customer_id)) if invoice.customer_id else None
-            items = list(getattr(invoice, "items", None) or [])
-            clean_items = [{"description": it.description or "",
-                            "quantity": float(it.quantity or 0),
-                            "unit_price": float(it.unit_price or 0),
-                            "tax_rate": 0} for it in items]
-            preview = SimpleNamespace(
-                company=comp, customer=cust, title=invoice.title,
-                invoice_number=invoice.nr, date=invoice.date,
-                delivery_date=invoice.delivery_date, payment_terms="",
-                address_name=invoice.recipient_name,
-                address_street=invoice.recipient_street,
-                address_zip=invoice.recipient_postal_code,
-                address_city=invoice.recipient_city,
-                address_country=getattr(cust, "country", "") or "",
-                ust_enabled=(bool(invoice.vat_rate) if invoice.document_type == DocumentType.QUOTE
-                             else not bool(getattr(comp, "is_small_business", False)) if comp else True),
-                document_type=invoice.document_type, valid_until=invoice.valid_until,
-                payment_plan=invoice.payment_plan, vat_rate=invoice.vat_rate,
-                down_payment_index=getattr(invoice, "down_payment_index", None),
-                subject=invoice.subject or "",
-                quote_nr=(invoice.quote.nr if getattr(invoice, "quote", None) else ""),
-            )
-            preview.__dict__["intro_text"] = invoice.intro_text or ""
-            preview.__dict__["line_items"] = clean_items
-            preview.__dict__["totals"] = {"gross": float(invoice.total_brutto or 0)}
-            preview.__dict__["total_brutto"] = float(invoice.total_brutto or 0)
-            is_final = bool(getattr(invoice, "is_final_invoice", False))
-            preview.__dict__["is_final_invoice"] = is_final
-            preview.__dict__["final_deductions_json"] = invoice.final_deductions_json
-            invoice.pdf_bytes = render_invoice_to_pdf_bytes(
-                preview, summen=_document_summen(session, invoice)
-            )
+            invoice.pdf_bytes = _render_document_pdf(session, invoice)
         except Exception as e:
             logger.exception("PDF re-render failed on invoice update")
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"PDF-Neuerstellung fehlgeschlagen: {e}") from e
@@ -798,7 +791,10 @@ def preview_pdf(
     company: Company = Depends(get_current_company),
 ) -> Response:
     """Generate PDF bytes for a draft invoice (no DB write, no invoice number assigned)."""
-    pdf_bytes = render_invoice_to_pdf_bytes(payload.model_dump(), company=company)
+    draft = payload.model_dump()
+    if draft.get("payment_term_days") is None:
+        draft["payment_term_days"] = company_payment_term_days(company)
+    pdf_bytes = render_invoice_to_pdf_bytes(draft, company=company)
     return Response(content=pdf_bytes, media_type="application/pdf")
 
 
@@ -925,6 +921,7 @@ def create_invoice(
             document_type=document_type,
             valid_until=payload.valid_until,
             payment_plan=payload.payment_plan,
+            payment_term_days=payload.payment_term_days,
         )
     except MixedVatRatesError as e:
         session.rollback()
@@ -942,15 +939,52 @@ def create_invoice(
 # ── Invoice Item CRUD ──
 
 
-def _rerender_quote_pdf(session: Session, invoice: Invoice) -> None:
-    """Keep a quote's or final invoice's stored PDF in step with its positions (preview = download)."""
-    is_final = bool(getattr(invoice, "is_final_invoice", False))
-    if getattr(invoice, "document_type", None) != DocumentType.QUOTE and not is_final:
-        return
+def _rerender_document_pdf(session: Session, invoice: Invoice) -> None:
+    """Keep the stored PDF in step with the document's positions (preview = download)."""
     invoice.pdf_bytes = _render_document_pdf(session, invoice)
     session.add(invoice)
     session.commit()
     session.refresh(invoice)
+
+
+def _pdf_showing_the_invoice(session: Session, invoice: Invoice, pdf_bytes: bytes) -> bytes:
+    """The PDF to mail: the stored one while it shows the invoice, else a renewed one.
+
+    The mail states the stored total live. A PDF stored before its positions
+    changed (or before PDFs carried a stamp) is drawn again and kept as a new
+    revision. If even the renewed PDF disagrees, the stored total does not fit
+    the positions, and the mail would contradict its attachment: refuse.
+    """
+    from datetime import datetime
+
+    if pdf_matches_invoice(pdf_bytes, invoice):
+        return pdf_bytes
+    renewed = _render_document_pdf(session, invoice)
+    if not pdf_matches_invoice(renewed, invoice):
+        shown = pdf_amount(renewed)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Der gespeicherte Rechnungsbetrag ({format_amount(float(invoice.total_brutto or 0))} €) "
+                f"passt nicht zu den Positionen"
+                + (f" ({format_amount(shown)} €)" if shown is not None else "")
+                + ". Bitte die Rechnung prüfen und speichern, bevor sie versendet wird."
+            ),
+        )
+    invoice.pdf_bytes = renewed
+    invoice.pdf_storage = "db"
+    invoice.revision_nr = int(invoice.revision_nr or 0) + 1
+    invoice.updated_at = datetime.now().isoformat()
+    session.add(InvoiceRevision(
+        invoice_id=invoice.id,
+        revision_nr=invoice.revision_nr,
+        reason="PDF vor dem Versand an die aktuellen Positionen angepasst",
+        pdf_filename_previous=invoice.pdf_filename or "",
+    ))
+    session.add(invoice)
+    session.commit()
+    session.refresh(invoice)
+    return renewed
 
 
 @router.post("/{invoice_id}/items", response_model=InvoiceRead, status_code=status.HTTP_201_CREATED)
@@ -981,7 +1015,7 @@ def add_invoice_item(
     session.add(invoice)
     session.commit()
     session.refresh(invoice)
-    _rerender_quote_pdf(session, invoice)
+    _rerender_document_pdf(session, invoice)
     return _to_read_model(invoice)
 
 
@@ -1013,7 +1047,7 @@ def update_invoice_item(
     session.add(invoice)
     session.commit()
     session.refresh(invoice)
-    _rerender_quote_pdf(session, invoice)
+    _rerender_document_pdf(session, invoice)
     return _to_read_model(invoice)
 
 
@@ -1042,7 +1076,7 @@ def delete_invoice_item(
     session.add(invoice)
     session.commit()
     session.refresh(invoice)
-    _rerender_quote_pdf(session, invoice)
+    _rerender_document_pdf(session, invoice)
     return _to_read_model(invoice)
 
 
@@ -1174,8 +1208,10 @@ def send_invoice_email_endpoint(
     quote = invoice.document_type == DocumentType.QUOTE
     if quote:
         # A quote may have changed since its PDF was stored: always send the current one.
-        _rerender_quote_pdf(session, invoice)
+        _rerender_document_pdf(session, invoice)
     pdf_bytes = _resolve_invoice_pdf_bytes(invoice, session)
+    if not quote:
+        pdf_bytes = _pdf_showing_the_invoice(session, invoice, pdf_bytes)
     filename = build_invoice_filename(company, invoice, customer)
     payload = payload or InvoiceSendRequest()
 

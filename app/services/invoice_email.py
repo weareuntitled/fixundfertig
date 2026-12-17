@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from .invoice_pdf_draw import deduction_label, uses_artist_wordmark
 from .invoice_pdf_layout import (
     LAYOUT, document_items, format_amount, format_date, format_quantity, format_vat_rate, get_attr, is_quote,
-    payment_due_date, safe_str,
+    payment_due_date, payment_term_days, safe_str,
 )
 
 if TYPE_CHECKING:
@@ -71,7 +71,7 @@ def build_invoice_email(*, company, customer, invoice, message: str = "",
     number = safe_str(get_attr(invoice, "nr"))
     inv_date_raw = safe_str(get_attr(invoice, "date"))
     inv_date = format_date(inv_date_raw)
-    due = "" if quote else payment_due_date(inv_date_raw)
+    due = "" if quote else payment_due_date(inv_date_raw, payment_term_days(invoice))
     valid_until = format_date(safe_str(get_attr(invoice, "valid_until"))) if quote else ""
     subject_line = safe_str(get_attr(invoice, "subject"))
     gross = summen.payable

@@ -20,6 +20,7 @@ importlib.import_module("app.api")
 
 companies_module = importlib.import_module("companies")
 dependencies_module = importlib.import_module("dependencies")
+companies_services = importlib.import_module("services.companies")
 build_companies_router = getattr(companies_module, "router", None)
 
 
@@ -153,3 +154,36 @@ def test_put_company_handles_company_not_found(companies_app, monkeypatch) -> No
     response = TestClient(app).put("/api/company", json={"name": "X"})
     assert response.status_code == 400
     assert "not found" in response.json()["detail"].lower()
+
+
+def test_company_payment_term_defaults_to_five_days(companies_app) -> None:
+    app = companies_app
+    comp = _make_company()  # Firma von vor der Änderung: kein Zahlungsziel
+    app.dependency_overrides[dependencies_module.get_current_company] = lambda: comp
+    response = TestClient(app).get("/api/company")
+    assert response.status_code == 200, response.text
+    assert response.json()["payment_term_days"] == 5
+
+
+def test_put_company_sets_the_payment_term(companies_app, monkeypatch) -> None:
+    app = companies_app
+    comp = _make_company()
+    captured: dict = {}
+
+    def fake_update_company(user_id, company_id, patch):
+        captured["patch"] = patch
+        comp.payment_term_days = patch["payment_term_days"]
+        return comp
+
+    monkeypatch.setattr(companies_module, "update_company", fake_update_company)
+    app.dependency_overrides[dependencies_module.get_current_company] = lambda: comp
+    client = TestClient(app)
+
+    response = client.put("/api/company", json={"payment_term_days": 14})
+    assert response.status_code == 200, response.text
+    assert captured["patch"] == {"payment_term_days": 14}
+    assert response.json()["payment_term_days"] == 14
+    assert "payment_term_days" in companies_services.ALLOWED_COMPANY_FIELDS
+
+    for days in (-1, 366):
+        assert client.put("/api/company", json={"payment_term_days": days}).status_code == 422

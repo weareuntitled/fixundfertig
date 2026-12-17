@@ -247,6 +247,23 @@ def ensure_invoice_quote_fields(target_engine=None):
 ensure_invoice_quote_fields()
 
 
+def ensure_payment_term_fields(target_engine=None):
+    """Ergänzt das Zahlungsziel: Firmenstandard (5 Tage) und den Wert jeder Rechnung.
+
+    Bestehende Rechnungen bleiben NULL und werden weiter mit 5 Tagen gedruckt,
+    damit sich ihr Fälligkeitsdatum nicht verschiebt.
+    """
+    with (target_engine or engine).begin() as conn:
+        company_columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(company)").fetchall()}
+        if "payment_term_days" not in company_columns:
+            conn.exec_driver_sql("ALTER TABLE company ADD COLUMN payment_term_days INTEGER DEFAULT 5")
+        invoice_columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(invoice)").fetchall()}
+        if "payment_term_days" not in invoice_columns:
+            conn.exec_driver_sql("ALTER TABLE invoice ADD COLUMN payment_term_days INTEGER")
+
+ensure_payment_term_fields()
+
+
 def reconcile_invoice_revision_schema():
     with engine.begin() as conn:
         tables = {

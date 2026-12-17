@@ -1,14 +1,22 @@
 import { percentLabel, planPercentTotal } from "./payment-plan";
 import type { InvoiceDraft } from "./schemas/invoice";
 
-/** Payment term printed on every invoice and email. Keep in step with PAYMENT_TERM_DAYS in the backend. */
+/**
+ * Payment term of invoices stored before it was settable, and the company default out of the box.
+ * Keep in step with PAYMENT_TERM_DAYS in the backend.
+ */
 export const PAYMENT_TERM_DAYS = 5;
 
+/** A payment term the backend accepts: whole days from 0 to 365; empty means the company default. */
+export function isValidPaymentTerm(days: number | null | undefined): boolean {
+  return days == null || (Number.isInteger(days) && days >= 0 && days <= 365);
+}
+
 /** The due date as DD.MM.YYYY for an ISO invoice date, or "" when the date is not set. */
-export function dueDateLabel(isoDate: string): string {
+export function dueDateLabel(isoDate: string, termDays: number = PAYMENT_TERM_DAYS): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate);
   if (!match) return "";
-  const due = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + PAYMENT_TERM_DAYS));
+  const due = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + termDays));
   const day = String(due.getUTCDate()).padStart(2, "0");
   const month = String(due.getUTCMonth() + 1).padStart(2, "0");
   return `${day}.${month}.${due.getUTCFullYear()}`;
@@ -21,6 +29,9 @@ export function invoiceDraftProblems(draft: InvoiceDraft): string[] {
   if (draft.document_type === "QUOTE") {
     if (!draft.date) problems.push("Angebotsdatum eintragen");
     if (draft.date && draft.valid_until && draft.valid_until < draft.date) problems.push("Gültig bis darf nicht vor dem Angebotsdatum liegen");
+  }
+  if (draft.document_type !== "QUOTE" && !isValidPaymentTerm(draft.payment_term_days)) {
+    problems.push("Zahlungsziel zwischen 0 und 365 Tagen eintragen");
   }
   if (draft.items.length === 0) problems.push("mindestens eine Position anlegen");
   draft.items.forEach((item, index) => {

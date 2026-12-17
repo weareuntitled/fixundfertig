@@ -95,10 +95,19 @@ def format_date(value) -> str:
     return f"{match.group(3)}.{match.group(2)}.{match.group(1)}" if match else text
 
 
+# Zahlungsziel einer Rechnung ohne gespeicherten Wert (Altbestand) und Firmenstandard ab Werk.
 PAYMENT_TERM_DAYS = 5
 
 
-def payment_due_date(invoice_date) -> str:
+def payment_term_days(invoice) -> int:
+    """The invoice's payment term in days; invoices stored before it was settable keep 5 days."""
+    value = get_attr(invoice, "payment_term_days", default=None)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return PAYMENT_TERM_DAYS
+    return value
+
+
+def payment_due_date(invoice_date, term_days: int = PAYMENT_TERM_DAYS) -> str:
     """The date the invoice is due, DD.MM.YYYY, or '' when the invoice date is not an ISO date."""
     match = _ISO_DATE.fullmatch(safe_str(invoice_date))
     if not match:
@@ -107,7 +116,7 @@ def payment_due_date(invoice_date) -> str:
         issued = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
     except ValueError:
         return ""
-    return (issued + timedelta(days=PAYMENT_TERM_DAYS)).strftime("%d.%m.%Y")
+    return (issued + timedelta(days=term_days)).strftime("%d.%m.%Y")
 
 
 def format_service_period(service_from, service_to) -> str:
@@ -153,6 +162,14 @@ def group_iban(value) -> str:
 def prefixed_value(prefix: str, value) -> str:
     text = safe_str(value)
     return f"{prefix}{text}" if text else ""
+
+
+def wrap_paragraphs(text: str, font: str, size: float, max_width: float) -> list[str]:
+    """Like wrap_text, but keeps line breaks; an empty line becomes a blank line."""
+    lines: list[str] = []
+    for paragraph in safe_str(text).split("\n"):
+        lines.extend(wrap_text(paragraph, font, size, max_width) if paragraph.strip() else [""])
+    return lines or [""]
 
 
 def wrap_text(text: str, font: str, size: float, max_width: float) -> list[str]:

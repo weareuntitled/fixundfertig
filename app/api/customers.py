@@ -31,6 +31,7 @@ from data import (
     InvoiceItem,
     InvoiceRevision,
 )
+from logic.customer_address import apply_address_change, customer_address_snapshot
 from dependencies import db_session, get_current_company, require_session_auth
 from schemas.customer import CustomerCreate, CustomerRead, CustomerUpdate
 
@@ -96,12 +97,37 @@ def update_customer(
     if not customer:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
     update_data = payload.model_dump(exclude_unset=True)
+    before = customer_address_snapshot(customer)
     for key, value in update_data.items():
         setattr(customer, key, value)
     session.add(customer)
+    _carry_address_into_documents(session, customer, before)
     session.commit()
     session.refresh(customer)
     return CustomerRead.model_validate(customer)
+
+
+def _carry_address_into_documents(session, customer: Customer, before: dict) -> None:
+    """Korrigierte Kundenadresse in die Dokumente übernehmen und ihre PDFs neu erzeugen."""
+    from datetime import datetime
+
+    from api.invoices import _render_document_pdf
+
+    documents = list(session.exec(select(Invoice).where(Invoice.customer_id == customer.id)).all())
+    touched = apply_address_change(documents, before, customer_address_snapshot(customer))
+    now = datetime.now().isoformat()
+    for doc in touched:
+        doc.revision_nr = int(doc.revision_nr or 0) + 1
+        doc.updated_at = now
+        if getattr(doc, "pdf_bytes", None):
+            doc.pdf_bytes = _render_document_pdf(session, doc, customer=customer)
+        session.add(InvoiceRevision(
+            invoice_id=doc.id,
+            revision_nr=int(doc.revision_nr),
+            reason="Adresse aus dem Kundenstamm übernommen",
+            pdf_filename_previous=doc.pdf_filename or "",
+        ))
+        session.add(doc)
 
 
 def _delete_customer_documents(session, customer_id: int) -> None:

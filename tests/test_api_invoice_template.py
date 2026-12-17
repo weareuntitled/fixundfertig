@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import sys
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
+from pypdf import PdfReader
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "app"))
 
@@ -46,15 +50,50 @@ def test_service_period_is_written_day_month_year(artist_api):
     assert "2026-09" not in text
 
 
-def test_issuer_and_tax_details_appear_once_in_the_footer(artist_api):
+def test_issuer_stands_in_header_and_footer_but_tax_details_only_in_the_footer(artist_api):
     client, company, payload, _ = artist_api
     company.vat_id = "DE123456789"
     text = pdf_text(_preview(client, payload))
-    assert text.count("Musterstraße 1") == 1
+    assert text.count("Musterstraße 1") == 2
+    assert text.count("RECHNUNGSAUSSTELLER") == 2
     assert text.count("123/456/78901") == 1
     assert text.count("DE123456789") == 1
     assert text.count("Künstlername") == 1
-    assert text.count("RECHNUNGSAUSSTELLER") == 1
+
+
+def test_header_names_the_issuer_with_address_above_the_recipient(artist_api):
+    client, _, payload, _ = artist_api
+    strings = pdf_strings(_preview(client, payload))
+    header = strings[:strings.index("RECHNUNG AN")]
+    start = header.index("RECHNUNGSAUSSTELLER")
+    assert header[start:] == ["RECHNUNGSAUSSTELLER", "Daniel Beispiel", "Musterstraße 1", "10115 Berlin"]
+
+
+def test_header_of_a_company_names_the_issuer_with_address(artist_api):
+    client, company, payload, _ = artist_api
+    company.name = "Muster GmbH"
+    company.business_type = "GmbH"
+    strings = pdf_strings(_preview(client, payload))
+    header = strings[:strings.index("RECHNUNG AN")]
+    start = header.index("RECHNUNGSAUSSTELLER")
+    assert header[start + 1:] == ["Muster GmbH", "Daniel Beispiel", "Musterstraße 1", "10115 Berlin"]
+
+
+def test_long_company_name_wraps_instead_of_running_into_the_issuer(artist_api):
+    client, company, payload, _ = artist_api
+    company.name = "Mustermann Consulting und Beratungsgesellschaft mbH"
+    company.business_type = "GmbH"
+    strings = pdf_strings(_preview(client, payload))
+    name_lines = strings[:strings.index("RECHNUNGSAUSSTELLER")]
+    assert len(name_lines) > 1
+    assert " ".join(name_lines) == company.name
+
+
+def test_header_has_no_issuer_label_without_issuer_data(artist_api):
+    client, company, payload, _ = artist_api
+    for field in ("name", "first_name", "last_name", "street", "postal_code", "city", "country"):
+        setattr(company, field, "")
+    assert "RECHNUNGSAUSSTELLER" not in pdf_text(_preview(client, payload))
 
 
 def test_every_page_of_a_long_invoice_has_footer_and_page_number(artist_api):
@@ -118,6 +157,30 @@ def test_dates_are_plain_label_and_value_lines(artist_api):
     for label, value in (("Leistungsdatum:", "19.09.2026"), ("Rechnungsdatum:", "23.10.2026")):
         assert label in strings
         assert value in strings
+
+
+def _baselines(pdf: bytes) -> dict[str, float]:
+    baselines: dict[str, float] = {}
+
+    def collect(text, _cm, tm, _font_dict, _font_size) -> None:
+        if text.strip():
+            baselines.setdefault(text.strip(), tm[5])
+
+    PdfReader(BytesIO(pdf)).pages[0].extract_text(visitor_text=collect)
+    return baselines
+
+
+@pytest.mark.parametrize("subject", ["", "DJ-Set und Tontechnik für die Weihnachtsfeier im Club Beispiel in Hamburg"])
+def test_long_intro_and_subject_stay_below_the_dates(artist_api, subject):
+    client, _, payload, _ = artist_api
+    payload["service_from"] = "2026-12-12"
+    payload["service_to"] = "2026-12-13"
+    payload["subject"] = subject
+    payload["intro_text"] = "Vielen Dank für den Auftrag und die angenehme Zusammenarbeit. " * 5
+    baselines = _baselines(_preview(client, payload))
+    lowest_date = min(baselines["12.12.2026 bis 13.12.2026"], baselines["23.10.2026"])
+    first_text = next(y for line, y in baselines.items() if line.startswith(subject[:6] or "Vielen Dank"))
+    assert lowest_date - first_text >= 20
 
 
 def test_company_without_wordmark_keeps_its_name_in_the_header(artist_api):

@@ -10,6 +10,7 @@ from data import Company, Customer, DocumentType, Invoice, InvoiceItem, InvoiceS
 from invoice_numbering import build_invoice_filename
 from logic.belegsummen import Position, belegsummen
 from renderer import render_invoice_to_pdf_bytes
+from services.invoice_pdf_layout import payment_term_days
 from services.payment_plan import dump_payment_plan
 
 
@@ -146,6 +147,11 @@ def single_vat_rate(rates: List[float]) -> float:
     return distinct[0] if distinct else 0.0
 
 
+def company_payment_term_days(company) -> int:
+    """Das Standard-Zahlungsziel der Firma in Tagen; ohne gültigen Wert die bisherigen 5 Tage."""
+    return payment_term_days(company)
+
+
 def finalize_invoice_logic(
     session: Session,
     comp_id: int,
@@ -164,6 +170,7 @@ def finalize_invoice_logic(
     document_type: DocumentType = DocumentType.INVOICE,
     valid_until: str = "",
     payment_plan: Optional[List[Any]] = None,
+    payment_term_days: Optional[int] = None,
     commit: bool = True,
 ) -> int:
     comp = session.get(Company, int(comp_id))
@@ -193,9 +200,11 @@ def finalize_invoice_logic(
             title = "Angebot"
         valid_until = (valid_until or "").strip() or default_quote_valid_until(date_str)
         plan_json = dump_payment_plan(payment_plan)
+        term_days = None  # a quote asks for no payment
     else:
         valid_until = ""
         plan_json = "[]"  # invoices have no payment plan
+        term_days = company_payment_term_days(comp) if payment_term_days is None else int(payment_term_days)
     nr = _next_unique_invoice_number(session, comp, document_type)
     session.add(comp)
     period = _period_from_inputs(delivery_str, service_from, service_to)
@@ -230,6 +239,7 @@ def finalize_invoice_logic(
         document_type=document_type,
         valid_until=valid_until,
         payment_plan=plan_json,
+        payment_term_days=term_days,
         intro_text=(intro_text or "").strip(),
         title=(title or "Rechnung").strip() or "Rechnung",
         subject=(subject or "").strip(),
@@ -255,6 +265,7 @@ def finalize_invoice_logic(
         ust_enabled=(not is_small) and bool(ust_enabled),
         document_type=inv.document_type, valid_until=inv.valid_until,
         payment_plan=inv.payment_plan, subject=inv.subject,
+        payment_term_days=inv.payment_term_days,
     )
     preview.__dict__["intro_text"] = (intro_text or "").strip()
     preview.__dict__["line_items"] = clean_items

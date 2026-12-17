@@ -122,6 +122,8 @@ class Company(SQLModel, table=True):
     invoice_filename_template: str = "rechnung_{nr}"
     next_quote_nr: int = 10000
     quote_prefix: str = "A-"
+    # Standard-Zahlungsziel neuer Rechnungen in Tagen; jede Rechnung speichert ihr eigenes.
+    payment_term_days: int = 5
     user: Optional["User"] = Relationship(back_populates="companies")
     invoices: list["Invoice"] = Relationship(back_populates="company")
     customers: list["Customer"] = Relationship(back_populates="company")
@@ -166,6 +168,8 @@ class Invoice(SQLModel, table=True):
     vat_rate: Optional[float] = None
     # Quotes only: JSON list [{"percent": 50.0, "label": "bei Auftrag"}]; amounts are computed, never stored.
     payment_plan: str = "[]"
+    # Rechnungen: Zahlungsziel in Tagen ab Rechnungsdatum. NULL = Altbestand, gedruckt mit 5 Tagen.
+    payment_term_days: Optional[int] = None
     title: str = "Rechnung"
     date: str
     delivery_date: str = ""

@@ -32,7 +32,21 @@ describe("InvoiceFormV2", () => {
     render(<Harness initial={base} />);
     expect(screen.getByLabelText("Leistungsdatum").getAttribute("aria-describedby")).toBeTruthy();
     expect(screen.getByText(/Leer = wie Rechnungsdatum/)).toBeTruthy();
-    expect(screen.getByText(/Zahlungsziel 5 Tage/).textContent).toContain("28.10.2026");
+    expect((screen.getByLabelText("Zahlungsziel (Tage)") as HTMLInputElement).value).toBe("");
+    expect(screen.getByText(/zahlbar bis/).textContent).toContain("28.10.2026");
+  });
+
+  it("lets the invoice set its own payment term and shows the new deadline", () => {
+    render(<Harness initial={{ ...base, payment_term_days: 5 }} />);
+    const term = screen.getByLabelText("Zahlungsziel (Tage)");
+    expect((term as HTMLInputElement).value).toBe("5");
+    fireEvent.change(term, { target: { value: "14" } });
+    expect(screen.getByText(/zahlbar bis/).textContent).toContain("06.11.2026");
+  });
+
+  it("does not ask a quote for a payment term", () => {
+    render(<Harness initial={{ ...emptyQuoteDraft(3, "2026-10-23"), items: base.items }} />);
+    expect(screen.queryByLabelText("Zahlungsziel (Tage)")).toBeNull();
   });
 
   it("does not pretend the invoice number is a field", () => {
