@@ -176,7 +176,7 @@ def render_invoice_to_pdf_bytes(invoice, company=None, customer=None, down_payme
             return h - LAYOUT["margin_top"]
 
         top_y = h - LAYOUT["margin_top"]
-        rule_y = draw_header(c, w, mx, top_y, content_w, comp, fonts)
+        rule_y = draw_header(c, w, mx, top_y, content_w, comp, fonts, quote)
         y = draw_recipient(c, mx, rule_y, content_w, rec_name, rec_street, rec_zip, rec_city, rec_country, fonts, quote)
         y = draw_title_block(c, w, mx, y - 39, content_w, invoice, comp, nr, inv_date, service_date, fonts,
                              quote, valid_until)
