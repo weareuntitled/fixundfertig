@@ -202,8 +202,8 @@ def test_table_shows_position_quantity_price_and_amount(artist_api):
     header_positions = [strings.index(header) for header in headers]
     assert header_positions == sorted(header_positions)
     start = header_positions[-1] + 1
-    assert strings[start:start + 5] == ["1", "DJ-Set", "2,00", "150,00 €", "300,00 €"]
-    assert strings[start + 5:start + 10] == ["2", "Technik", "1,00", "49,90 €", "49,90 €"]
+    assert strings[start:start + 5] == ["1", "DJ-Set", "2", "150,00 €", "300,00 €"]
+    assert strings[start + 5:start + 10] == ["2", "Technik", "1", "49,90 €", "49,90 €"]
 
 
 def test_long_description_is_wrapped_and_complete(artist_api):
@@ -212,7 +212,7 @@ def test_long_description_is_wrapped_and_complete(artist_api):
     payload["items"] = [{"description": words, "quantity": 1, "unit_price": 100}]
     strings = pdf_strings(_preview(client, payload))
     start = strings.index("1", strings.index("BETRAG")) + 1
-    end = strings.index("1,00", start)
+    end = strings.index("1", start)
     assert end - start >= 2
     assert " ".join(strings[start:end]) == words
 
